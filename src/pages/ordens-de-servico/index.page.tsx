@@ -76,6 +76,19 @@ function formatCurrencyBRL(value: number): string {
   }).format(value);
 }
 
+// Quilometragem 0 só faz sentido pra um veículo 0km (ano atual ou o
+// seguinte, mesmo critério usado em clientes-veiculos, ver CLAUDE.md
+// 02/12/2026) — pra qualquer ano anterior, é quase sempre erro de
+// digitação. `vehicle.year` vem de ICustomerVehicle (hooks/customers.ts),
+// não faz parte do schema da OS (só `vehicleId` é submetido), por isso a
+// checagem acontece no handler de submit, não no Zod — ver
+// handleCreateServiceOrder mais abaixo.
+const CURRENT_YEAR = new Date().getFullYear();
+
+function isBrandNewVehicleYear(year: number | null): boolean {
+  return year === CURRENT_YEAR || year === CURRENT_YEAR + 1;
+}
+
 // Mesmo racional de requiredCoercedNumber em produtos/clientes-veiculos —
 // '' tem que virar "obrigatório", não "zero" (zod.coerce.number('') dá 0).
 function requiredCoercedNumber(message: string) {
@@ -190,6 +203,7 @@ export default function OrdensDeServicoPage() {
     handleSubmit: handleCreateSubmit,
     reset: resetCreateForm,
     setValue: setCreateValue,
+    setError: setCreateError,
     watch: watchCreateValue,
   } = useForm<ICreateServiceOrderFormData>({
     resolver: zodResolver(createServiceOrderSchema),
@@ -244,6 +258,21 @@ export default function OrdensDeServicoPage() {
   const handleCreateServiceOrder: SubmitHandler<
     ICreateServiceOrderFormData
   > = async (formData) => {
+    const vehicle = selectedCustomer?.vehicles.find(
+      (item) => item.id === formData.vehicleId
+    );
+
+    if (
+      vehicle &&
+      !isBrandNewVehicleYear(vehicle.year) &&
+      formData.currentMileage === 0
+    ) {
+      setCreateError('currentMileage', {
+        message: `Quilometragem não pode ser 0 pra um veículo de ${vehicle.year} — só é aceito pra veículo 0km (${CURRENT_YEAR} ou ${CURRENT_YEAR + 1}).`,
+      });
+      return;
+    }
+
     try {
       await createOrderMutate(formData);
       closeCreateModal();
@@ -467,6 +496,15 @@ export default function OrdensDeServicoPage() {
                           >
                             {ORDER_STATUS_LABEL[order.status]}
                           </span>
+                          {order.items.length === 0 &&
+                            order.status !== 'CANCELED' && (
+                              <span
+                                title='Sem item adicionado — não é possível avançar o status até adicionar pelo menos 1.'
+                                className='mt-1 block w-fit rounded-full bg-warn-soft px-2 py-0.5 text-[10.5px] font-bold text-warn'
+                              >
+                                Sem item
+                              </span>
+                            )}
                         </td>
                         <td className='py-2.5 pr-3'>
                           {urgency ? (
@@ -583,6 +621,15 @@ export default function OrdensDeServicoPage() {
                           {order.customer_complaint}
                         </p>
                       )}
+                      {order.items.length === 0 &&
+                        order.status !== 'CANCELED' && (
+                          <span
+                            title='Sem item adicionado — não é possível avançar o status até adicionar pelo menos 1.'
+                            className='mt-1.5 inline-flex rounded-full bg-warn-soft px-2 py-0.5 text-[10.5px] font-bold text-warn'
+                          >
+                            Sem item
+                          </span>
+                        )}
                     </button>
 
                     <div className='mt-3 flex items-center justify-between gap-2 border-t border-border pt-3'>

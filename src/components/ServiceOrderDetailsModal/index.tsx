@@ -1,10 +1,12 @@
 import { zodResolver } from '@hookform/resolvers/zod';
+import * as RadixTabs from '@radix-ui/react-tabs';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
-import { Sparkle, Trash } from 'phosphor-react';
+import { Plus, Sparkle, Trash } from 'phosphor-react';
 import { ChangeEvent, useEffect, useState } from 'react';
 import { Controller, SubmitHandler, useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
+import { tv } from 'tailwind-variants';
 import { z as zod } from 'zod';
 
 import { Dialog } from '@/components/Dialog';
@@ -62,6 +64,18 @@ import {
 } from '@/utils/urgencyLevel';
 
 const SEARCH_DEBOUNCE_MS = 400;
+
+// Abas Dados/Itens/Pagamentos/Fotos — decisão confirmada com o usuário em
+// 02/12/2026: o modal tinha tudo empilhado (status, veículo, urgência por
+// IA, form de editar, itens, pagamentos, fotos), rolando uma tela só e
+// sem deixar claro onde cada coisa estava. Mesmo componente/estilo já
+// usado nas abas Peças/Serviços de `/produtos` (Radix Tabs de verdade,
+// não botões com estado local).
+const tabTrigger = tv({
+  base: '-mb-px border-b-2 border-transparent px-3 py-2 text-[13px] font-bold text-text-muted transition-colors data-[state=active]:border-clay data-[state=active]:text-clay',
+});
+
+type IOrderDetailsTab = 'dados' | 'itens' | 'pagamentos' | 'fotos';
 
 function formatCurrencyBRL(value: number): string {
   return new Intl.NumberFormat('pt-BR', {
@@ -169,6 +183,15 @@ export function ServiceOrderDetailsModal({
     canManageChecklistPhotos,
   } = usePermissions();
 
+  // Sempre volta pra aba "Dados" ao abrir uma OS diferente — sem isso, a
+  // pessoa podia reabrir outra OS e cair direto em "Pagamentos" (aba que
+  // ficou selecionada da última vez), sem ver o essencial primeiro.
+  const [activeTab, setActiveTab] = useState<IOrderDetailsTab>('dados');
+
+  useEffect(() => {
+    setActiveTab('dados');
+  }, [order?.id]);
+
   // FUNCTIONS (editar dados da OS)
   const {
     control: editControl,
@@ -247,9 +270,19 @@ export function ServiceOrderDetailsModal({
   // END FUNCTIONS (editar dados da OS)
 
   // FUNCTIONS (itens — busca/seleção de peça ou serviço do catálogo)
+  // O formulário de adicionar item nasce escondido (decisão confirmada
+  // com o usuário em 02/12/2026, junto com a mudança pra abas) — "+
+  // Adicionar item" revela o formulário no lugar de ficar sempre visível
+  // embaixo da lista; fecha sozinho ao adicionar com sucesso (ver
+  // handleAddItem) ou ao cancelar.
+  const [isAddItemFormOpen, setIsAddItemFormOpen] = useState(false);
   const [itemSearchInput, setItemSearchInput] = useState('');
   const [itemSearchParam, setItemSearchParam] = useState('');
   const [selectedItemLabel, setSelectedItemLabel] = useState('');
+
+  useEffect(() => {
+    setIsAddItemFormOpen(false);
+  }, [order?.id]);
 
   useEffect(() => {
     const timeoutId = setTimeout(() => {
@@ -349,10 +382,18 @@ export function ServiceOrderDetailsModal({
       resetAddItemForm({ type: formData.type, itemId: '', quantity: 1 });
       setSelectedItemLabel('');
       setItemSearchInput('');
+      setIsAddItemFormOpen(false);
     } catch {
       // erro já tratado no onError da mutation acima.
     }
   };
+
+  function handleCancelAddItem() {
+    resetAddItemForm({ type: 'PART', itemId: '', quantity: 1 });
+    setSelectedItemLabel('');
+    setItemSearchInput('');
+    setIsAddItemFormOpen(false);
+  }
 
   const [itemToRemove, setItemToRemove] = useState<IServiceOrderItem | null>(
     null
@@ -737,360 +778,421 @@ export function ServiceOrderDetailsModal({
         size='lg'
       >
         {order && (
-          <div className='flex flex-col gap-5'>
-            <div>
-              <span
-                className={`inline-flex rounded-full px-2.5 py-1 text-[12px] font-bold ${ORDER_STATUS_BADGE_CLASSNAME[order.status]}`}
-              >
-                {ORDER_STATUS_LABEL[order.status]}
-              </span>
-              <p className='mt-1.5 text-[12px] text-text-muted'>
-                O status muda pelo seletor "Mudar status" na lista, não por
-                aqui.
-              </p>
-            </div>
+          <RadixTabs.Root
+            value={activeTab}
+            onValueChange={(value) => setActiveTab(value as IOrderDetailsTab)}
+          >
+            <RadixTabs.List className='flex gap-1 border-b border-border'>
+              <RadixTabs.Trigger value='dados' className={tabTrigger()}>
+                Dados
+              </RadixTabs.Trigger>
+              <RadixTabs.Trigger value='itens' className={tabTrigger()}>
+                Itens
+              </RadixTabs.Trigger>
+              <RadixTabs.Trigger value='pagamentos' className={tabTrigger()}>
+                Pagamentos
+              </RadixTabs.Trigger>
+              <RadixTabs.Trigger value='fotos' className={tabTrigger()}>
+                Fotos
+              </RadixTabs.Trigger>
+            </RadixTabs.List>
 
-            <div className='grid grid-cols-2 gap-3 rounded-[9px] border border-border bg-surface-2 p-3 text-[13px]'>
-              <div>
-                <div className='text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
-                  Veículo
-                </div>
-                <div className='font-mono'>{order.vehicle.plate ?? '—'}</div>
-              </div>
-              <div>
-                <div className='text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
-                  Quilometragem (na abertura)
-                </div>
-                <div>{order.current_mileage.toLocaleString('pt-BR')} km</div>
-              </div>
-            </div>
-
-            {isPro && (
-              <div className='rounded-[9px] border border-border bg-surface p-3'>
-                <div className='flex items-center gap-2'>
-                  <Sparkle size={15} weight='fill' className='text-clay' />
-                  <span className='text-[13px] font-bold'>Urgência por IA</span>
-                  <span className='rounded-full bg-clay-soft px-2 py-0.5 text-[10.5px] font-extrabold uppercase tracking-wide text-clay-deep'>
-                    Pro
+            {/* ===== ABA: DADOS ===== */}
+            <RadixTabs.Content value='dados'>
+              <div className='mt-4 flex flex-col gap-5'>
+                <div>
+                  <span
+                    className={`inline-flex rounded-full px-2.5 py-1 text-[12px] font-bold ${ORDER_STATUS_BADGE_CLASSNAME[order.status]}`}
+                  >
+                    {ORDER_STATUS_LABEL[order.status]}
                   </span>
+                  <p className='mt-1.5 text-[12px] text-text-muted'>
+                    O status muda pelo seletor "Mudar status" na lista, não por
+                    aqui.
+                  </p>
                 </div>
 
-                {order.ai_urgency_suggestion ? (
-                  <>
-                    <span
-                      className={`mt-2 inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-bold ${URGENCY_LEVEL_BADGE_CLASSNAME[order.ai_urgency_suggestion]}`}
-                    >
-                      {URGENCY_LEVEL_LABEL[order.ai_urgency_suggestion]}
-                    </span>
-                    {order.ai_urgency_reason && (
-                      <p className='mt-1.5 text-[12.5px] text-text-muted'>
-                        {order.ai_urgency_reason}
-                      </p>
-                    )}
-
-                    {canSubmitUrgencyFeedback && (
-                      <div className='mt-3'>
-                        <p className='mb-1.5 text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
-                          {order.mechanic_urgency_feedback
-                            ? 'Sua avaliação'
-                            : 'Você concorda com essa urgência?'}
-                        </p>
-                        <div className='flex flex-wrap gap-1.5'>
-                          {(
-                            [
-                              'LOW',
-                              'MEDIUM',
-                              'HIGH',
-                              'CRITICAL',
-                            ] as IUrgencyLevel[]
-                          ).map((level) => (
-                            <button
-                              key={level}
-                              type='button'
-                              disabled={isSubmittingFeedback}
-                              onClick={() => submitUrgencyFeedbackMutate(level)}
-                              className={`rounded-full px-2.5 py-1 text-[11.5px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                                order.mechanic_urgency_feedback === level
-                                  ? URGENCY_LEVEL_BADGE_CLASSNAME[level]
-                                  : 'bg-surface-2 text-text-muted hover:bg-border'
-                              }`}
-                            >
-                              {URGENCY_LEVEL_LABEL[level]}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <p className='mt-2 text-[12.5px] text-text-muted'>
-                    Ainda sem sugestão da IA pra essa OS.
-                  </p>
-                )}
-              </div>
-            )}
-
-            <form onSubmit={handleEditSubmit(handleUpdateOrder)} noValidate>
-              <InputFormControl
-                control={editControl}
-                name='currentMileage'
-                label='Quilometragem atual'
-                type='number'
-              />
-              <TextareaFormControl
-                control={editControl}
-                name='customerComplaint'
-                label='Queixa do cliente'
-              />
-              <TextareaFormControl
-                control={editControl}
-                name='diagnosis'
-                label='Diagnóstico (opcional)'
-              />
-              <InputFormControl
-                control={editControl}
-                name='estimatedDeliveryDate'
-                label='Previsão de entrega (opcional)'
-                type='date'
-              />
-
-              <div className='mt-4'>
-                <Button type='submit' disabled={isUpdatingOrder}>
-                  {isUpdatingOrder ? 'Salvando...' : 'Salvar alterações'}
-                </Button>
-              </div>
-            </form>
-
-            <div>
-              <h3 className='text-[13px] font-bold'>Itens</h3>
-
-              {order.items.length === 0 ? (
-                <p className='mt-1.5 text-[12.5px] text-text-muted'>
-                  Nenhum item adicionado ainda.
-                </p>
-              ) : (
-                <div className='mt-2 flex flex-col gap-1.5'>
-                  {order.items.map((item) => (
-                    <div
-                      key={item.id}
-                      className='flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-2 text-[12.5px]'
-                    >
-                      <div className='min-w-0'>
-                        <p className='truncate font-semibold'>
-                          {itemNames[item.part_id ?? item.service_id ?? ''] ??
-                            'Carregando...'}
-                        </p>
-                        <p className='text-text-muted'>
-                          {item.quantity}x {formatCurrencyBRL(item.unit_price)}
-                        </p>
-                      </div>
-                      <div className='flex shrink-0 items-center gap-2'>
-                        <span className='font-mono font-semibold'>
-                          {formatCurrencyBRL(item.subtotal)}
-                        </span>
-                        <button
-                          type='button'
-                          onClick={() => setItemToRemove(item)}
-                          aria-label='Remover item'
-                          className='text-text-muted transition-colors hover:text-crit'
-                        >
-                          <Trash size={14} />
-                        </button>
-                      </div>
+                <div className='grid grid-cols-2 gap-3 rounded-[9px] border border-border bg-surface-2 p-3 text-[13px]'>
+                  <div>
+                    <div className='text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                      Veículo
                     </div>
-                  ))}
-
-                  <div className='mt-1 flex items-center justify-between border-t border-border pt-2 text-[13px] font-bold'>
-                    <span>Total</span>
-                    <span className='font-mono'>
-                      {formatCurrencyBRL(order.total_amount)}
-                    </span>
+                    <div className='font-mono'>
+                      {order.vehicle.plate ?? '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className='text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                      Quilometragem (na abertura)
+                    </div>
+                    <div>
+                      {order.current_mileage.toLocaleString('pt-BR')} km
+                    </div>
                   </div>
                 </div>
-              )}
 
-              <form
-                onSubmit={handleAddItemSubmit(handleAddItem)}
-                noValidate
-                className='mt-3 rounded-[9px] border border-border bg-surface-2 p-3'
-              >
-                <Controller
-                  control={addItemControl}
-                  name='type'
-                  render={({ field }) => (
-                    <SegmentedControl
-                      options={[
-                        { value: 'PART', label: 'Peça' },
-                        { value: 'SERVICE', label: 'Serviço' },
-                      ]}
-                      value={field.value}
-                      onChange={(value) => {
-                        field.onChange(value);
-                        setAddItemValue('itemId', '');
-                        setSelectedItemLabel('');
-                        setItemSearchInput('');
-                      }}
-                    />
-                  )}
-                />
-
-                <ComboboxFormControl
-                  control={addItemControl}
-                  name='itemId'
-                  label={addItemType === 'PART' ? 'Peça' : 'Serviço'}
-                  placeholder={
-                    addItemType === 'PART'
-                      ? 'Buscar peça...'
-                      : 'Buscar serviço...'
-                  }
-                  searchPlaceholder='Nome...'
-                  emptyLabel='Nenhum resultado.'
-                  options={itemOptions}
-                  searchValue={itemSearchInput}
-                  onSearchChange={setItemSearchInput}
-                  isLoading={
-                    addItemType === 'PART'
-                      ? isLoadingItemParts
-                      : isLoadingItemServices
-                  }
-                  selectedLabel={selectedItemLabel}
-                  onSelect={(option) => setSelectedItemLabel(option.label)}
-                />
-
-                <InputFormControl
-                  control={addItemControl}
-                  name='quantity'
-                  label='Quantidade'
-                  type='number'
-                  min={1}
-                />
-
-                <div className='mt-4'>
-                  <Button type='submit' variant='ghost' disabled={isAddingItem}>
-                    {isAddingItem ? 'Adicionando...' : 'Adicionar item'}
-                  </Button>
-                </div>
-              </form>
-            </div>
-
-            <div>
-              <h3 className='text-[13px] font-bold'>Pagamentos</h3>
-
-              <div className='mt-2 flex items-center justify-between rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-[13px]'>
-                <span className='text-text-muted'>Saldo devedor</span>
-                <span
-                  className={`font-mono font-bold ${
-                    remainingBalance > 0 ? 'text-warn' : 'text-good'
-                  }`}
-                >
-                  {formatCurrencyBRL(remainingBalance)}
-                </span>
-              </div>
-
-              {!payments || payments.length === 0 ? (
-                <p className='mt-2 text-[12.5px] text-text-muted'>
-                  Nenhum pagamento registrado ainda.
-                </p>
-              ) : (
-                <div className='mt-2 flex flex-col gap-1.5'>
-                  {payments.map((payment) => (
-                    <div
-                      key={payment.id}
-                      className='flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-2 text-[12.5px]'
-                    >
-                      <div className='min-w-0'>
-                        <p className='font-semibold'>
-                          {formatCurrencyBRL(payment.amount)}{' '}
-                          <span className='font-normal text-text-muted'>
-                            · {PAYMENT_METHOD_LABEL[payment.payment_method]}
-                          </span>
-                        </p>
-                        <span
-                          className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${PAYMENT_STATUS_BADGE_CLASSNAME[payment.status]}`}
-                        >
-                          {PAYMENT_STATUS_LABEL[payment.status]}
-                        </span>
-                      </div>
-
-                      {canManagePayments && payment.status !== 'CANCELED' && (
-                        <div className='flex shrink-0 items-center gap-3'>
-                          {payment.status === 'PENDING' && (
-                            <button
-                              type='button'
-                              onClick={() => confirmPaymentMutate(payment)}
-                              disabled={
-                                isConfirmingPayment &&
-                                confirmingPayment?.id === payment.id
-                              }
-                              className='text-[11.5px] font-bold text-good transition-colors hover:underline disabled:cursor-not-allowed disabled:opacity-60'
-                            >
-                              Confirmar
-                            </button>
-                          )}
-                          <button
-                            type='button'
-                            onClick={() => setPaymentToCancel(payment)}
-                            className='text-[11.5px] font-bold text-crit transition-colors hover:underline'
-                          >
-                            {payment.status === 'PAID'
-                              ? 'Estornar'
-                              : 'Cancelar'}
-                          </button>
-                        </div>
-                      )}
+                {isPro && (
+                  <div className='rounded-[9px] border border-border bg-surface p-3'>
+                    <div className='flex items-center gap-2'>
+                      <Sparkle size={15} weight='fill' className='text-clay' />
+                      <span className='text-[13px] font-bold'>
+                        Urgência por IA
+                      </span>
+                      <span className='rounded-full bg-clay-soft px-2 py-0.5 text-[10.5px] font-extrabold uppercase tracking-wide text-clay-deep'>
+                        Pro
+                      </span>
                     </div>
-                  ))}
-                </div>
-              )}
 
-              {canManagePayments &&
-                (order.status === 'CANCELED' ? (
-                  <p className='mt-3 text-[12px] text-text-muted'>
-                    OS cancelada — não é possível registrar novos pagamentos.
+                    {order.ai_urgency_suggestion ? (
+                      <>
+                        <span
+                          className={`mt-2 inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-bold ${URGENCY_LEVEL_BADGE_CLASSNAME[order.ai_urgency_suggestion]}`}
+                        >
+                          {URGENCY_LEVEL_LABEL[order.ai_urgency_suggestion]}
+                        </span>
+                        {order.ai_urgency_reason && (
+                          <p className='mt-1.5 text-[12.5px] text-text-muted'>
+                            {order.ai_urgency_reason}
+                          </p>
+                        )}
+
+                        {canSubmitUrgencyFeedback && (
+                          <div className='mt-3'>
+                            <p className='mb-1.5 text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                              {order.mechanic_urgency_feedback
+                                ? 'Sua avaliação'
+                                : 'Você concorda com essa urgência?'}
+                            </p>
+                            <div className='flex flex-wrap gap-1.5'>
+                              {(
+                                [
+                                  'LOW',
+                                  'MEDIUM',
+                                  'HIGH',
+                                  'CRITICAL',
+                                ] as IUrgencyLevel[]
+                              ).map((level) => (
+                                <button
+                                  key={level}
+                                  type='button'
+                                  disabled={isSubmittingFeedback}
+                                  onClick={() =>
+                                    submitUrgencyFeedbackMutate(level)
+                                  }
+                                  className={`rounded-full px-2.5 py-1 text-[11.5px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                                    order.mechanic_urgency_feedback === level
+                                      ? URGENCY_LEVEL_BADGE_CLASSNAME[level]
+                                      : 'bg-surface-2 text-text-muted hover:bg-border'
+                                  }`}
+                                >
+                                  {URGENCY_LEVEL_LABEL[level]}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className='mt-2 text-[12.5px] text-text-muted'>
+                        Ainda sem sugestão da IA pra essa OS.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <form onSubmit={handleEditSubmit(handleUpdateOrder)} noValidate>
+                  <InputFormControl
+                    control={editControl}
+                    name='currentMileage'
+                    label='Quilometragem atual'
+                    type='number'
+                  />
+                  <TextareaFormControl
+                    control={editControl}
+                    name='customerComplaint'
+                    label='Queixa do cliente'
+                  />
+                  <TextareaFormControl
+                    control={editControl}
+                    name='diagnosis'
+                    label='Diagnóstico (opcional)'
+                  />
+                  <InputFormControl
+                    control={editControl}
+                    name='estimatedDeliveryDate'
+                    label='Previsão de entrega (opcional)'
+                    type='date'
+                  />
+
+                  <div className='mt-4'>
+                    <Button type='submit' disabled={isUpdatingOrder}>
+                      {isUpdatingOrder ? 'Salvando...' : 'Salvar alterações'}
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            </RadixTabs.Content>
+
+            {/* ===== ABA: ITENS ===== */}
+            <RadixTabs.Content value='itens'>
+              <div className='mt-4'>
+                <div className='flex items-center justify-between'>
+                  <h3 className='text-[13px] font-bold'>Itens</h3>
+
+                  {!isAddItemFormOpen && (
+                    <button
+                      type='button'
+                      onClick={() => setIsAddItemFormOpen(true)}
+                      className='inline-flex items-center gap-1 text-[12.5px] font-semibold text-clay hover:underline'
+                    >
+                      <Plus size={13} />
+                      Adicionar item
+                    </button>
+                  )}
+                </div>
+
+                {order.items.length === 0 ? (
+                  <p className='mt-1.5 text-[12.5px] text-text-muted'>
+                    Nenhum item adicionado ainda.
                   </p>
                 ) : (
+                  <div className='mt-2 flex flex-col gap-1.5'>
+                    {order.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className='flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-2 text-[12.5px]'
+                      >
+                        <div className='min-w-0'>
+                          <p className='truncate font-semibold'>
+                            {itemNames[item.part_id ?? item.service_id ?? ''] ??
+                              'Carregando...'}
+                          </p>
+                          <p className='text-text-muted'>
+                            {item.quantity}x{' '}
+                            {formatCurrencyBRL(item.unit_price)}
+                          </p>
+                        </div>
+                        <div className='flex shrink-0 items-center gap-2'>
+                          <span className='font-mono font-semibold'>
+                            {formatCurrencyBRL(item.subtotal)}
+                          </span>
+                          <button
+                            type='button'
+                            onClick={() => setItemToRemove(item)}
+                            aria-label='Remover item'
+                            className='text-text-muted transition-colors hover:text-crit'
+                          >
+                            <Trash size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    <div className='mt-1 flex items-center justify-between border-t border-border pt-2 text-[13px] font-bold'>
+                      <span>Total</span>
+                      <span className='font-mono'>
+                        {formatCurrencyBRL(order.total_amount)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {isAddItemFormOpen && (
                   <form
-                    onSubmit={handleRegisterPaymentSubmit(
-                      handleRegisterPayment
-                    )}
+                    onSubmit={handleAddItemSubmit(handleAddItem)}
                     noValidate
                     className='mt-3 rounded-[9px] border border-border bg-surface-2 p-3'
                   >
+                    <Controller
+                      control={addItemControl}
+                      name='type'
+                      render={({ field }) => (
+                        <SegmentedControl
+                          options={[
+                            { value: 'PART', label: 'Peça' },
+                            { value: 'SERVICE', label: 'Serviço' },
+                          ]}
+                          value={field.value}
+                          onChange={(value) => {
+                            field.onChange(value);
+                            setAddItemValue('itemId', '');
+                            setSelectedItemLabel('');
+                            setItemSearchInput('');
+                          }}
+                        />
+                      )}
+                    />
+
+                    <ComboboxFormControl
+                      control={addItemControl}
+                      name='itemId'
+                      label={addItemType === 'PART' ? 'Peça' : 'Serviço'}
+                      placeholder={
+                        addItemType === 'PART'
+                          ? 'Buscar peça...'
+                          : 'Buscar serviço...'
+                      }
+                      searchPlaceholder='Nome...'
+                      emptyLabel='Nenhum resultado.'
+                      options={itemOptions}
+                      searchValue={itemSearchInput}
+                      onSearchChange={setItemSearchInput}
+                      isLoading={
+                        addItemType === 'PART'
+                          ? isLoadingItemParts
+                          : isLoadingItemServices
+                      }
+                      selectedLabel={selectedItemLabel}
+                      onSelect={(option) => setSelectedItemLabel(option.label)}
+                    />
+
                     <InputFormControl
-                      control={paymentControl}
-                      name='amount'
-                      label='Valor'
+                      control={addItemControl}
+                      name='quantity'
+                      label='Quantidade'
                       type='number'
-                      placeholder='0,00'
+                      min={1}
                     />
 
-                    <SelectPickerFormControl
-                      control={paymentControl}
-                      name='paymentMethod'
-                      label='Forma de pagamento'
-                      placeholder='Selecione'
-                      data={PAYMENT_METHOD_OPTIONS}
-                    />
-
-                    <div className='mt-4'>
+                    <div className='mt-4 flex items-center gap-3'>
                       <Button
                         type='submit'
                         variant='ghost'
-                        disabled={isRegisteringPayment}
+                        disabled={isAddingItem}
                       >
-                        {isRegisteringPayment
-                          ? 'Registrando...'
-                          : 'Registrar pagamento'}
+                        {isAddingItem ? 'Adicionando...' : 'Adicionar item'}
                       </Button>
+                      <button
+                        type='button'
+                        onClick={handleCancelAddItem}
+                        className='text-[12.5px] font-semibold text-text-muted hover:underline'
+                      >
+                        Cancelar
+                      </button>
                     </div>
                   </form>
-                ))}
-            </div>
+                )}
+              </div>
+            </RadixTabs.Content>
 
-            <div>
-              <h3 className='text-[13px] font-bold'>Fotos do checklist</h3>
+            {/* ===== ABA: PAGAMENTOS ===== */}
+            <RadixTabs.Content value='pagamentos'>
+              <div className='mt-4'>
+                <div className='flex items-center justify-between rounded-[9px] border border-border bg-surface-2 px-3 py-2 text-[13px]'>
+                  <span className='text-text-muted'>Saldo devedor</span>
+                  <span
+                    className={`font-mono font-bold ${
+                      remainingBalance > 0 ? 'text-warn' : 'text-good'
+                    }`}
+                  >
+                    {formatCurrencyBRL(remainingBalance)}
+                  </span>
+                </div>
 
-              <div className='mt-2'>
+                {!payments || payments.length === 0 ? (
+                  <p className='mt-2 text-[12.5px] text-text-muted'>
+                    Nenhum pagamento registrado ainda.
+                  </p>
+                ) : (
+                  <div className='mt-2 flex flex-col gap-1.5'>
+                    {payments.map((payment) => (
+                      <div
+                        key={payment.id}
+                        className='flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-2 text-[12.5px]'
+                      >
+                        <div className='min-w-0'>
+                          <p className='font-semibold'>
+                            {formatCurrencyBRL(payment.amount)}{' '}
+                            <span className='font-normal text-text-muted'>
+                              · {PAYMENT_METHOD_LABEL[payment.payment_method]}
+                            </span>
+                          </p>
+                          <span
+                            className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${PAYMENT_STATUS_BADGE_CLASSNAME[payment.status]}`}
+                          >
+                            {PAYMENT_STATUS_LABEL[payment.status]}
+                          </span>
+                        </div>
+
+                        {canManagePayments && payment.status !== 'CANCELED' && (
+                          <div className='flex shrink-0 items-center gap-3'>
+                            {payment.status === 'PENDING' && (
+                              <button
+                                type='button'
+                                onClick={() => confirmPaymentMutate(payment)}
+                                disabled={
+                                  isConfirmingPayment &&
+                                  confirmingPayment?.id === payment.id
+                                }
+                                className='text-[11.5px] font-bold text-good transition-colors hover:underline disabled:cursor-not-allowed disabled:opacity-60'
+                              >
+                                Confirmar
+                              </button>
+                            )}
+                            <button
+                              type='button'
+                              onClick={() => setPaymentToCancel(payment)}
+                              className='text-[11.5px] font-bold text-crit transition-colors hover:underline'
+                            >
+                              {payment.status === 'PAID'
+                                ? 'Estornar'
+                                : 'Cancelar'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {canManagePayments &&
+                  (order.status === 'CANCELED' ? (
+                    <p className='mt-3 text-[12px] text-text-muted'>
+                      OS cancelada — não é possível registrar novos pagamentos.
+                    </p>
+                  ) : (
+                    <form
+                      onSubmit={handleRegisterPaymentSubmit(
+                        handleRegisterPayment
+                      )}
+                      noValidate
+                      className='mt-3 rounded-[9px] border border-border bg-surface-2 p-3'
+                    >
+                      <InputFormControl
+                        control={paymentControl}
+                        name='amount'
+                        label='Valor'
+                        type='number'
+                        placeholder='0,00'
+                      />
+
+                      <SelectPickerFormControl
+                        control={paymentControl}
+                        name='paymentMethod'
+                        label='Forma de pagamento'
+                        placeholder='Selecione'
+                        data={PAYMENT_METHOD_OPTIONS}
+                      />
+
+                      <div className='mt-4'>
+                        <Button
+                          type='submit'
+                          variant='ghost'
+                          disabled={isRegisteringPayment}
+                        >
+                          {isRegisteringPayment
+                            ? 'Registrando...'
+                            : 'Registrar pagamento'}
+                        </Button>
+                      </div>
+                    </form>
+                  ))}
+              </div>
+            </RadixTabs.Content>
+
+            {/* ===== ABA: FOTOS ===== */}
+            <RadixTabs.Content value='fotos'>
+              <div className='mt-4'>
                 <SegmentedControl
                   options={[
                     { value: 'CHECK_IN', label: 'Entrada' },
@@ -1099,103 +1201,103 @@ export function ServiceOrderDetailsModal({
                   value={checklistPhase}
                   onChange={setChecklistPhase}
                 />
-              </div>
 
-              {!checklistPhotos || checklistPhotos.length === 0 ? (
-                <p className='mt-2 text-[12.5px] text-text-muted'>
-                  Nenhuma foto de{' '}
-                  {CHECKLIST_PHASE_LABEL[checklistPhase].toLowerCase()}{' '}
-                  registrada ainda.
-                </p>
-              ) : (
-                <div className='mt-2 grid grid-cols-3 gap-2'>
-                  {checklistPhotos.map((photo) => (
-                    <div
-                      key={photo.id}
-                      className='relative overflow-hidden rounded-lg border border-border'
-                    >
-                      <a
-                        href={getChecklistPhotoUrl(photo)}
-                        target='_blank'
-                        rel='noreferrer'
+                {!checklistPhotos || checklistPhotos.length === 0 ? (
+                  <p className='mt-2 text-[12.5px] text-text-muted'>
+                    Nenhuma foto de{' '}
+                    {CHECKLIST_PHASE_LABEL[checklistPhase].toLowerCase()}{' '}
+                    registrada ainda.
+                  </p>
+                ) : (
+                  <div className='mt-2 grid grid-cols-3 gap-2'>
+                    {checklistPhotos.map((photo) => (
+                      <div
+                        key={photo.id}
+                        className='relative overflow-hidden rounded-lg border border-border'
                       >
-                        {/* biome-ignore lint/performance/noImgElement: next/image com style custom já deu hydration mismatch nesta base (ver CLAUDE.md, pegadinha #2) — plain <img> pra um grid de thumbnails simples. */}
-                        <img
-                          src={getChecklistPhotoUrl(photo)}
-                          alt={CHECKLIST_PHOTO_CATEGORY_LABEL[photo.category]}
-                          className='aspect-square w-full object-cover'
-                        />
-                      </a>
-                      <div className='absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-black/60 px-1.5 py-1'>
-                        <span className='truncate text-[10.5px] font-semibold text-white'>
-                          {CHECKLIST_PHOTO_CATEGORY_LABEL[photo.category]}
-                        </span>
-                        {canManageChecklistPhotos && (
-                          <button
-                            type='button'
-                            onClick={() => setPhotoToDelete(photo)}
-                            aria-label='Apagar foto'
-                            className='shrink-0 text-white transition-colors hover:text-crit'
-                          >
-                            <Trash size={13} />
-                          </button>
-                        )}
+                        <a
+                          href={getChecklistPhotoUrl(photo)}
+                          target='_blank'
+                          rel='noreferrer'
+                        >
+                          {/* biome-ignore lint/performance/noImgElement: next/image com style custom já deu hydration mismatch nesta base (ver CLAUDE.md, pegadinha #2) — plain <img> pra um grid de thumbnails simples. */}
+                          <img
+                            src={getChecklistPhotoUrl(photo)}
+                            alt={CHECKLIST_PHOTO_CATEGORY_LABEL[photo.category]}
+                            className='aspect-square w-full object-cover'
+                          />
+                        </a>
+                        <div className='absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-black/60 px-1.5 py-1'>
+                          <span className='truncate text-[10.5px] font-semibold text-white'>
+                            {CHECKLIST_PHOTO_CATEGORY_LABEL[photo.category]}
+                          </span>
+                          {canManageChecklistPhotos && (
+                            <button
+                              type='button'
+                              onClick={() => setPhotoToDelete(photo)}
+                              aria-label='Apagar foto'
+                              className='shrink-0 text-white transition-colors hover:text-crit'
+                            >
+                              <Trash size={13} />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
 
-              {canManageChecklistPhotos && (
-                <form
-                  onSubmit={handleUploadPhotoSubmit(handleUploadPhoto)}
-                  noValidate
-                  className='mt-3 rounded-[9px] border border-border bg-surface-2 p-3'
-                >
-                  <SelectPickerFormControl
-                    control={uploadPhotoControl}
-                    name='category'
-                    label='Categoria'
-                    placeholder='Selecione'
-                    data={CHECKLIST_PHOTO_CATEGORY_OPTIONS}
-                  />
-
-                  <InputFormControl
-                    control={uploadPhotoControl}
-                    name='caption'
-                    label='Legenda (opcional)'
-                  />
-
-                  <div className='mt-3'>
-                    <label
-                      htmlFor='checklist-photo-file'
-                      className='mb-1.5 block text-[12.5px] font-semibold text-text'
-                    >
-                      Foto ({CHECKLIST_PHASE_LABEL[checklistPhase]})
-                    </label>
-                    <input
-                      id='checklist-photo-file'
-                      key={photoFileInputKey}
-                      type='file'
-                      accept='image/jpeg,image/png,image/webp'
-                      onChange={handleSelectPhotoFile}
-                      className='block w-full text-[12.5px] text-text-muted file:mr-3 file:rounded-lg file:border-0 file:bg-clay file:px-3 file:py-1.5 file:text-[12.5px] file:font-bold file:text-white'
+                {canManageChecklistPhotos && (
+                  <form
+                    onSubmit={handleUploadPhotoSubmit(handleUploadPhoto)}
+                    noValidate
+                    className='mt-3 rounded-[9px] border border-border bg-surface-2 p-3'
+                  >
+                    <SelectPickerFormControl
+                      control={uploadPhotoControl}
+                      name='category'
+                      label='Categoria'
+                      placeholder='Selecione'
+                      data={CHECKLIST_PHOTO_CATEGORY_OPTIONS}
                     />
-                  </div>
 
-                  <div className='mt-4'>
-                    <Button
-                      type='submit'
-                      variant='ghost'
-                      disabled={isUploadingPhoto}
-                    >
-                      {isUploadingPhoto ? 'Enviando...' : 'Registrar foto'}
-                    </Button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </div>
+                    <InputFormControl
+                      control={uploadPhotoControl}
+                      name='caption'
+                      label='Legenda (opcional)'
+                    />
+
+                    <div className='mt-3'>
+                      <label
+                        htmlFor='checklist-photo-file'
+                        className='mb-1.5 block text-[12.5px] font-semibold text-text'
+                      >
+                        Foto ({CHECKLIST_PHASE_LABEL[checklistPhase]})
+                      </label>
+                      <input
+                        id='checklist-photo-file'
+                        key={photoFileInputKey}
+                        type='file'
+                        accept='image/jpeg,image/png,image/webp'
+                        onChange={handleSelectPhotoFile}
+                        className='block w-full text-[12.5px] text-text-muted file:mr-3 file:rounded-lg file:border-0 file:bg-clay file:px-3 file:py-1.5 file:text-[12.5px] file:font-bold file:text-white'
+                      />
+                    </div>
+
+                    <div className='mt-4'>
+                      <Button
+                        type='submit'
+                        variant='ghost'
+                        disabled={isUploadingPhoto}
+                      >
+                        {isUploadingPhoto ? 'Enviando...' : 'Registrar foto'}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </RadixTabs.Content>
+          </RadixTabs.Root>
         )}
       </Dialog>
 

@@ -14,6 +14,7 @@ import { AlertDialog } from '@/components/Form/AlertDialog';
 import { Button, buttonClassName } from '@/components/Form/Button';
 import { InputFormControl } from '@/components/Form/InputFormControl';
 import { InputMaskFormControl } from '@/components/Form/InputMaskFormControl';
+import { SelectPickerFormControl } from '@/components/Form/SelectPickerFormControl';
 import { Switch } from '@/components/Form/Switch';
 import { Pagination } from '@/components/Pagination';
 import { ICustomer, ICustomerVehicle, useCustomers } from '@/hooks/customers';
@@ -50,53 +51,104 @@ const optionalEmail = zod
   .union([zod.literal(''), zod.string().trim().email('E-mail inválido')])
   .optional();
 
-// Campo numérico opcional (ano do veículo): `zod.coerce.number()` sozinho
-// transformaria um campo vazio ('') em 0 (Number('') === 0 em JS), o que
-// pareceria um ano "preenchido" por engano — mesmo cuidado já registrado
-// no CLAUDE.md pra `.refine().optional()` com string vazia, só que aqui
-// pro lado numérico: primeiro troca '' por `undefined` (preprocess),
-// SÓ DEPOIS deixa o coerce converter o que sobrou pra número.
-const optionalCoercedNumber = zod.preprocess(
-  (value) => (value === '' ? undefined : value),
-  zod.coerce.number().int().optional()
+// Ano do veículo: obrigatório, dropdown fechado (SelectPickerFormControl)
+// em vez de número livre — decisão confirmada com o usuário em 02/12/2026,
+// depois de observar em teste que o campo antigo (number livre, opcional)
+// aceitava valores como -1. O dropdown já impede qualquer valor fora da
+// lista (negativo, zero, ano absurdo), então o schema só precisa garantir
+// que algo foi selecionado. Valor do SelectPicker é sempre string — ver
+// VEHICLE_YEAR_OPTIONS/CURRENT_YEAR mais abaixo.
+const requiredYear = zod.string().trim().min(1, 'Selecione o ano');
+
+// Lista de opções do dropdown de ano — do ano atual + 1 (cobre veículo
+// 0km do ano seguinte, caso comum no fim do ano) até 1950, do mais recente
+// pro mais antigo (faixa e ordem confirmadas com o usuário em 02/12/2026).
+const CURRENT_YEAR = new Date().getFullYear();
+const VEHICLE_YEAR_OPTIONS = Array.from(
+  { length: CURRENT_YEAR + 1 - 1950 + 1 },
+  (_, index) => {
+    const year = CURRENT_YEAR + 1 - index;
+    return { label: String(year), value: String(year) };
+  }
 );
 
-const createCustomerWithVehicleFormSchema = zod.object({
-  // Cliente
-  customerName: zod.string().trim().min(1, 'Informe o nome do cliente'),
-  customerDocument: zod
-    .string()
-    .trim()
-    .min(1, 'Informe o CPF ou CNPJ')
-    .refine((value) => validateDocument(value), 'CPF ou CNPJ inválido'),
-  customerPhone: zod.string().trim().min(1, 'Informe o telefone'),
-  customerEmail: optionalEmail,
-  // Endereço estruturado (mesmo padrão do form da oficina em
-  // Configurações) — preenchido via busca por CEP (ViaCEP), todos
-  // opcionais (ver api-argila-auto, commit "feat: turn Customer.address
-  // into a structured address").
-  customerAddressStreet: zod.string().trim().optional(),
-  customerAddressNumber: zod.string().trim().optional(),
-  customerAddressComplement: zod.string().trim().optional(),
-  customerAddressNeighborhood: zod.string().trim().optional(),
-  customerAddressCity: zod.string().trim().optional(),
-  customerAddressState: optionalUf,
-  customerAddressZipCode: zod.string().trim().optional(),
+// Quilometragem do veículo: obrigatória de verdade — `zod.coerce.number()`
+// sozinho transformaria um campo vazio ('') em 0 (Number('') === 0 em JS),
+// então sem o preprocess abaixo a pessoa podia deixar o campo em branco e
+// a validação nunca pegava (mesmo cuidado do `requiredCoercedNumber` já
+// usado em ordens-de-servico/produtos).
+function requiredMileage() {
+  return zod.preprocess(
+    (value) => (value === '' ? undefined : value),
+    zod.coerce
+      .number({
+        invalid_type_error: 'Informe a quilometragem',
+        required_error: 'Informe a quilometragem',
+      })
+      .min(0, 'Quilometragem não pode ser negativa')
+  );
+}
 
-  // Veículo (1º do cliente)
-  vehiclePlate: zod.string().trim().min(1, 'Informe a placa'),
-  vehicleBrand: zod.string().trim().min(1, 'Informe a marca'),
-  vehicleModel: zod.string().trim().min(1, 'Informe o modelo'),
-  vehicleYear: optionalCoercedNumber,
-  vehicleColor: zod.string().trim().optional(),
-  vehicleChassisNumber: zod.string().trim().optional(),
-  // Tem valor padrão '0' no formulário (ver defaultValues) — nunca
-  // chega vazio de verdade, então não precisa do mesmo tratamento de
-  // optionalCoercedNumber acima.
-  vehicleCurrentMileage: zod.coerce
-    .number({ invalid_type_error: 'Informe a quilometragem' })
-    .min(0, 'Quilometragem não pode ser negativa'),
-});
+// Decisão confirmada com o usuário em 02/12/2026: quilometragem 0 só faz
+// sentido pra um veículo 0km (ano atual ou o seguinte, já que o dropdown
+// de ano permite escolher o do próximo ano pra cobrir esse caso) — pra
+// qualquer ano anterior, 0 km é quase sempre erro de digitação, então
+// passa a ser bloqueado.
+function isBrandNewVehicleYear(year: string): boolean {
+  return year === String(CURRENT_YEAR) || year === String(CURRENT_YEAR + 1);
+}
+
+function validateMileageAgainstYear<
+  TData extends { year: string; mileage: number },
+>(data: TData, ctx: zod.RefinementCtx, mileagePath: string) {
+  if (!isBrandNewVehicleYear(data.year) && data.mileage === 0) {
+    ctx.addIssue({
+      code: zod.ZodIssueCode.custom,
+      path: [mileagePath],
+      message: `Quilometragem não pode ser 0 pra um veículo de ${data.year} — só é aceito pra veículo 0km (${CURRENT_YEAR} ou ${CURRENT_YEAR + 1})`,
+    });
+  }
+}
+
+const createCustomerWithVehicleFormSchema = zod
+  .object({
+    // Cliente
+    customerName: zod.string().trim().min(1, 'Informe o nome do cliente'),
+    customerDocument: zod
+      .string()
+      .trim()
+      .min(1, 'Informe o CPF ou CNPJ')
+      .refine((value) => validateDocument(value), 'CPF ou CNPJ inválido'),
+    customerPhone: zod.string().trim().min(1, 'Informe o telefone'),
+    customerEmail: optionalEmail,
+    // Endereço estruturado (mesmo padrão do form da oficina em
+    // Configurações) — preenchido via busca por CEP (ViaCEP), todos
+    // opcionais (ver api-argila-auto, commit "feat: turn Customer.address
+    // into a structured address").
+    customerAddressStreet: zod.string().trim().optional(),
+    customerAddressNumber: zod.string().trim().optional(),
+    customerAddressComplement: zod.string().trim().optional(),
+    customerAddressNeighborhood: zod.string().trim().optional(),
+    customerAddressCity: zod.string().trim().optional(),
+    customerAddressState: optionalUf,
+    customerAddressZipCode: zod.string().trim().optional(),
+
+    // Veículo (1º do cliente)
+    vehiclePlate: zod.string().trim().min(1, 'Informe a placa'),
+    vehicleBrand: zod.string().trim().min(1, 'Informe a marca'),
+    vehicleModel: zod.string().trim().min(1, 'Informe o modelo'),
+    vehicleYear: requiredYear,
+    vehicleColor: zod.string().trim().optional(),
+    vehicleChassisNumber: zod.string().trim().optional(),
+    vehicleCurrentMileage: requiredMileage(),
+  })
+  .superRefine((data, ctx) =>
+    validateMileageAgainstYear(
+      { year: data.vehicleYear, mileage: data.vehicleCurrentMileage },
+      ctx,
+      'vehicleCurrentMileage'
+    )
+  );
 
 type ICreateCustomerWithVehicleFormData = zod.infer<
   typeof createCustomerWithVehicleFormSchema
@@ -144,17 +196,23 @@ type IEditCustomerFormData = zod.infer<typeof editCustomerFormSchema>;
 // modos (precisa mostrar o valor), mas só entra de verdade no corpo da
 // requisição no modo de cadastro — PUT /vehicles não aceita editar
 // placa (campo âncora).
-const vehicleFormSchema = zod.object({
-  plate: zod.string().trim().min(1, 'Informe a placa'),
-  brand: zod.string().trim().min(1, 'Informe a marca'),
-  model: zod.string().trim().min(1, 'Informe o modelo'),
-  year: optionalCoercedNumber,
-  color: zod.string().trim().optional(),
-  chassisNumber: zod.string().trim().optional(),
-  currentMileage: zod.coerce
-    .number({ invalid_type_error: 'Informe a quilometragem' })
-    .min(0, 'Quilometragem não pode ser negativa'),
-});
+const vehicleFormSchema = zod
+  .object({
+    plate: zod.string().trim().min(1, 'Informe a placa'),
+    brand: zod.string().trim().min(1, 'Informe a marca'),
+    model: zod.string().trim().min(1, 'Informe o modelo'),
+    year: requiredYear,
+    color: zod.string().trim().optional(),
+    chassisNumber: zod.string().trim().optional(),
+    currentMileage: requiredMileage(),
+  })
+  .superRefine((data, ctx) =>
+    validateMileageAgainstYear(
+      { year: data.year, mileage: data.currentMileage },
+      ctx,
+      'currentMileage'
+    )
+  );
 
 type IVehicleFormData = zod.infer<typeof vehicleFormSchema>;
 
@@ -377,10 +435,10 @@ export default function ClientesVeiculosPage() {
       vehiclePlate: '',
       vehicleBrand: '',
       vehicleModel: '',
-      vehicleYear: undefined,
+      vehicleYear: '',
       vehicleColor: '',
       vehicleChassisNumber: '',
-      vehicleCurrentMileage: '0' as unknown as number,
+      vehicleCurrentMileage: '' as unknown as number,
     },
   });
 
@@ -486,7 +544,7 @@ export default function ClientesVeiculosPage() {
           plate: vehiclePlate.toUpperCase(),
           brand: vehicleBrand,
           model: vehicleModel,
-          year: vehicleYear ?? null,
+          year: Number(vehicleYear),
           color: vehicleColor || null,
           chassisNumber: vehicleChassisNumber || null,
           customerId,
@@ -772,10 +830,10 @@ export default function ClientesVeiculosPage() {
       plate: '',
       brand: '',
       model: '',
-      year: undefined,
+      year: '',
       color: '',
       chassisNumber: '',
-      currentMileage: 0,
+      currentMileage: '' as unknown as number,
     },
   });
 
@@ -793,10 +851,10 @@ export default function ClientesVeiculosPage() {
         plate: '',
         brand: '',
         model: '',
-        year: undefined,
+        year: '',
         color: '',
         chassisNumber: '',
-        currentMileage: 0,
+        currentMileage: '' as unknown as number,
       });
       return;
     }
@@ -807,7 +865,10 @@ export default function ClientesVeiculosPage() {
       plate: vehicle.plate ?? '',
       brand: vehicle.brand,
       model: vehicle.model,
-      year: vehicle.year ?? undefined,
+      // Veículo cadastrado antes do ano virar obrigatório (02/12/2026)
+      // pode não ter nenhum valor salvo — nasce vazio, forçando escolha
+      // ativa antes de salvar de novo, igual ao resto do form.
+      year: vehicle.year ? String(vehicle.year) : '',
       color: vehicle.color ?? '',
       chassisNumber: vehicle.chassis_number ?? '',
       currentMileage: vehicle.current_mileage,
@@ -837,7 +898,7 @@ export default function ClientesVeiculosPage() {
             plate: plate.toUpperCase(),
             brand,
             model,
-            year: year ?? null,
+            year: Number(year),
             color: color || null,
             chassisNumber: chassisNumber || null,
             customerId: vehicleModal.customerId,
@@ -854,7 +915,7 @@ export default function ClientesVeiculosPage() {
           id: vehicleModal.vehicle.id,
           brand,
           model,
-          year: year ?? null,
+          year: Number(year),
           color: color || null,
           chassisNumber: chassisNumber || null,
           customerId: vehicleModal.vehicle.customer_id,
@@ -1332,12 +1393,12 @@ export default function ClientesVeiculosPage() {
               />
             </div>
             <div className='flex-1'>
-              <InputFormControl
+              <SelectPickerFormControl
                 control={createControl}
                 name='vehicleYear'
-                label='Ano (opcional)'
-                type='number'
-                placeholder='2020'
+                label='Ano'
+                placeholder='Selecione'
+                data={VEHICLE_YEAR_OPTIONS}
               />
             </div>
           </div>
@@ -1567,12 +1628,12 @@ export default function ClientesVeiculosPage() {
               />
             </div>
             <div className='flex-1'>
-              <InputFormControl
+              <SelectPickerFormControl
                 control={vehicleControl}
                 name='year'
-                label='Ano (opcional)'
-                type='number'
-                placeholder='2020'
+                label='Ano'
+                placeholder='Selecione'
+                data={VEHICLE_YEAR_OPTIONS}
               />
             </div>
           </div>
