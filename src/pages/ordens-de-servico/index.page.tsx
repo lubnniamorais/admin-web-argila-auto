@@ -3,7 +3,14 @@ import * as RadixTabs from '@radix-ui/react-tabs';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import Head from 'next/head';
-import { MagnifyingGlass, Plus, Sparkle, Trash } from 'phosphor-react';
+import {
+  ArrowsClockwise,
+  Copy,
+  MagnifyingGlass,
+  Plus,
+  Sparkle,
+  Trash,
+} from 'phosphor-react';
 import { ChangeEvent, useEffect, useState } from 'react';
 import { Controller, SubmitHandler, useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
@@ -54,6 +61,7 @@ import {
   ORDER_STATUS_LABEL,
 } from '@/utils/orderStatus';
 import { usePermissions } from '@/utils/permissions';
+import { buildPublicTrackingUrl } from '@/utils/publicTrackingLink';
 import {
   URGENCY_LEVEL_BADGE_CLASSNAME,
   URGENCY_LEVEL_LABEL,
@@ -94,6 +102,19 @@ function formatCurrencyBRL(value: number): string {
     style: 'currency',
     currency: 'BRL',
   }).format(value);
+}
+
+// Link público de acompanhamento (ver src/utils/publicTrackingLink.ts e
+// src/pages/acompanhar/[token]/index.page.tsx) — decisão confirmada com o
+// usuário em 04/12/2026: ícone de copiar na Lista (tabela + cards) +
+// bloco completo (copiar + regenerar) na aba "Dados" do modal. Copiar em
+// si não tem restrição de papel — qualquer um dos 3 pode copiar o link
+// pra mandar pro cliente; só regenerar é restrito (canRegeneratePublicLink).
+async function handleCopyTrackingLink(order: IServiceOrder) {
+  await navigator.clipboard.writeText(
+    buildPublicTrackingUrl(order.public_tracking_token)
+  );
+  toast.success('Link de acompanhamento copiado.');
 }
 
 // Quilometragem 0 só faz sentido pra um veículo 0km (ano atual ou o
@@ -212,6 +233,7 @@ export default function OrdensDeServicoPage() {
     canCancelServiceOrder,
     canSubmitUrgencyFeedback,
     canManageChecklistPhotos,
+    canRegeneratePublicLink,
   } = usePermissions();
 
   const [cancelConfirmOrder, setCancelConfirmOrder] =
@@ -494,6 +516,29 @@ export default function OrdensDeServicoPage() {
     setSelectedOrderId(null);
   }
 
+  // FUNCTIONS (link público de acompanhamento — ver aba "Dados", mais
+  // abaixo, e src/pages/acompanhar/[token]/index.page.tsx)
+  const [isRegenerateLinkConfirmOpen, setIsRegenerateLinkConfirmOpen] =
+    useState(false);
+
+  const { mutate: regenerateLinkMutate, isPending: isRegeneratingLink } =
+    useMutation({
+      mutationFn: async (orderId: string) => {
+        const response = await api.post(
+          `/service-orders/${orderId}/public-link/regenerate`
+        );
+        return response.data.service_order as IServiceOrder;
+      },
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: ['service-orders'] });
+        toast.success('Link regenerado — o link antigo deixou de funcionar.');
+        setIsRegenerateLinkConfirmOpen(false);
+      },
+      onError: () => {
+        toast.error('Não foi possível regenerar o link. Tente novamente.');
+      },
+    });
+
   // FUNCTIONS (editar dados da OS)
   const {
     control: editControl,
@@ -657,14 +702,28 @@ export default function OrdensDeServicoPage() {
               missing_quantity: number;
             }
           | undefined,
+        // Só presente (e sempre true) quando este item foi o 1º da OS e
+        // ela estava em PENDING_QUOTE — a API já moveu a OS sozinha pra
+        // AWAITING_APPROVAL (decisão confirmada com o usuário, 04/12/2026
+        // — "1º item -> Aguardando aprovação automático", mesmo racional
+        // de "Aguardando peça automático").
+        autoMovedToAwaitingApproval: response.data
+          .auto_moved_to_awaiting_approval as boolean | undefined,
       };
     },
-    onSuccess: ({ missingStockInfo }) => {
+    onSuccess: ({ missingStockInfo, autoMovedToAwaitingApproval }) => {
       queryClient.invalidateQueries({ queryKey: ['service-orders'] });
 
       if (missingStockInfo) {
         toast.warning(
           `Item adicionado, mas falta estoque — a OS foi pra "Aguardando peça": ${missingStockInfo.part_name} (faltam ${missingStockInfo.missing_quantity}).`
+        );
+        return;
+      }
+
+      if (autoMovedToAwaitingApproval) {
+        toast.success(
+          'Item adicionado — orçamento movido pra "Aguardando aprovação".'
         );
         return;
       }
@@ -1011,8 +1070,21 @@ export default function OrdensDeServicoPage() {
                         onClick={() => setSelectedOrderId(order.id)}
                         className='cursor-pointer border-b border-border align-top last:border-0 hover:bg-surface-2'
                       >
-                        <td className='py-2.5 pr-3 font-mono text-text-muted'>
-                          {order.order_code}
+                        <td className='py-2.5 pr-3'>
+                          <div className='flex items-center gap-1.5 font-mono text-text-muted'>
+                            {order.order_code}
+                            <button
+                              type='button'
+                              title='Copiar link de acompanhamento pro cliente'
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleCopyTrackingLink(order);
+                              }}
+                              className='text-text-muted transition-colors hover:text-clay'
+                            >
+                              <Copy size={14} />
+                            </button>
+                          </div>
                         </td>
                         <td className='py-2.5 pr-3'>
                           <span className='font-semibold'>
@@ -1132,22 +1204,42 @@ export default function OrdensDeServicoPage() {
                         (sem elementos interativos) é clicável pra abrir
                         o modal de detalhes, mesmo padrão do antigo
                         KanbanCard (botão real, não `div` com `role`). */}
+                    {/* Ícone de copiar fica FORA do <button> de abrir o
+                        modal (mesmo motivo do <select> mais abaixo — não
+                        pode ter elemento interativo dentro de <button>,
+                        HTML inválido). */}
+                    <div className='flex items-start justify-between gap-2'>
+                      <button
+                        type='button'
+                        onClick={() => setSelectedOrderId(order.id)}
+                        className='flex-1 text-left outline-none focus-visible:outline-2 focus-visible:outline-clay'
+                      >
+                        <div className='flex items-center gap-1.5'>
+                          <span className='font-mono text-[11px] text-text-muted'>
+                            {order.order_code}
+                          </span>
+                          <span
+                            className={`shrink-0 inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${ORDER_STATUS_BADGE_CLASSNAME[order.status]}`}
+                          >
+                            {ORDER_STATUS_LABEL[order.status]}
+                          </span>
+                        </div>
+                      </button>
+                      <button
+                        type='button'
+                        title='Copiar link de acompanhamento pro cliente'
+                        onClick={() => handleCopyTrackingLink(order)}
+                        className='shrink-0 text-text-muted transition-colors hover:text-clay'
+                      >
+                        <Copy size={14} />
+                      </button>
+                    </div>
+
                     <button
                       type='button'
                       onClick={() => setSelectedOrderId(order.id)}
                       className='block w-full text-left outline-none focus-visible:outline-2 focus-visible:outline-clay'
                     >
-                      <div className='flex items-start justify-between gap-2'>
-                        <span className='font-mono text-[11px] text-text-muted'>
-                          {order.order_code}
-                        </span>
-                        <span
-                          className={`shrink-0 inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${ORDER_STATUS_BADGE_CLASSNAME[order.status]}`}
-                        >
-                          {ORDER_STATUS_LABEL[order.status]}
-                        </span>
-                      </div>
-
                       <p className='mt-1 font-semibold'>
                         {order.vehicle.brand} {order.vehicle.model}
                         {order.vehicle.plate && (
@@ -1413,6 +1505,49 @@ export default function OrdensDeServicoPage() {
                     <div>
                       {selectedOrder.current_mileage.toLocaleString('pt-BR')} km
                     </div>
+                  </div>
+                </div>
+
+                {/* Link público de acompanhamento — decisão confirmada com
+                    o usuário em 04/12/2026: o cliente usa esse link (sem
+                    login) pra ver o orçamento e aprovar/recusar sozinho
+                    (ver `getValidNextStatuses`, que por isso não oferece
+                    mais APPROVED/REJECTED manual a partir de
+                    AWAITING_APPROVAL). O destino do link é esta mesma
+                    aplicação (`/acompanhar/[token]`) enquanto o app do
+                    cliente final em React Native não existe — ver
+                    `src/utils/publicTrackingLink.ts`. */}
+                <div className='rounded-[9px] border border-border bg-surface-2 p-3'>
+                  <div className='flex items-center justify-between gap-2'>
+                    <span className='text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                      Link de acompanhamento
+                    </span>
+                    {canRegeneratePublicLink && (
+                      <button
+                        type='button'
+                        title='Gerar um link novo — o atual deixa de funcionar'
+                        onClick={() => setIsRegenerateLinkConfirmOpen(true)}
+                        className='flex items-center gap-1 text-[11.5px] font-bold text-text-muted transition-colors hover:text-clay'
+                      >
+                        <ArrowsClockwise size={13} />
+                        Regenerar
+                      </button>
+                    )}
+                  </div>
+                  <div className='mt-1.5 flex items-center gap-2'>
+                    <span className='truncate font-mono text-[12px] text-text-muted'>
+                      {buildPublicTrackingUrl(
+                        selectedOrder.public_tracking_token
+                      )}
+                    </span>
+                    <button
+                      type='button'
+                      title='Copiar link'
+                      onClick={() => handleCopyTrackingLink(selectedOrder)}
+                      className='shrink-0 text-text-muted transition-colors hover:text-clay'
+                    >
+                      <Copy size={14} />
+                    </button>
                   </div>
                 </div>
 
@@ -1822,6 +1957,21 @@ export default function OrdensDeServicoPage() {
         onConfirm={() => {
           if (itemToRemove) {
             removeItemMutate(itemToRemove);
+          }
+        }}
+      />
+
+      <AlertDialog
+        open={isRegenerateLinkConfirmOpen}
+        onOpenChange={setIsRegenerateLinkConfirmOpen}
+        title='Regenerar o link de acompanhamento?'
+        description='Um link novo é gerado e o atual deixa de funcionar — se você já mandou o link antigo pro cliente, mande o novo de novo depois disso.'
+        confirmLabel='Regenerar'
+        confirmLoadingLabel='Regenerando...'
+        isLoading={isRegeneratingLink}
+        onConfirm={() => {
+          if (selectedOrder) {
+            regenerateLinkMutate(selectedOrder.id);
           }
         }}
       />

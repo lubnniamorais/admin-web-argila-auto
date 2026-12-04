@@ -86,6 +86,16 @@ const SEQUENTIAL_STATUSES: IOrderStatus[] = [
 // só mudou pra onde ela é consultada. `canCancel` reflete
 // usePermissions().canCancelServiceOrder — MECHANIC nunca pode cancelar,
 // mesmo de um status que aceitaria CANCELED pra outro papel.
+//
+// `AWAITING_APPROVAL` saiu de ser origem normal em 04/12/2026 (decisão
+// confirmada com o usuário, "fluxo de mudança de status simplificado") —
+// aprovar/recusar o orçamento deixou de ser escolha manual da equipe:
+// agora só o próprio cliente decide isso pelo link público de
+// acompanhamento (`GET/POST /track/:token`, ver
+// `src/pages/acompanhar/[token]/index.page.tsx`). Por isso nenhuma das
+// duas (`APPROVED`/`REJECTED`) é oferecida mais a partir daqui — só
+// `CANCELED` continua manual (via `canCancel` abaixo), igual a qualquer
+// outro status não-final.
 export function getValidNextStatuses(
   current: IOrderStatus,
   canCancel: boolean
@@ -94,7 +104,8 @@ export function getValidNextStatuses(
 
   if (current === 'REJECTED') {
     // Único jeito de REJECTED não ser terminal: volta pra
-    // AWAITING_APPROVAL (reabre o orçamento) — ou cancela de vez.
+    // AWAITING_APPROVAL (reabre o orçamento pro cliente decidir de novo
+    // pelo link público) — ou cancela de vez.
     next.push('AWAITING_APPROVAL');
   } else if (current === 'AWAITING_PART') {
     // Nunca é pedido manualmente (ver comentário em SEQUENTIAL_STATUSES)
@@ -103,6 +114,9 @@ export function getValidNextStatuses(
     // (READY_FOR_PICKUP). Se a peça ainda estiver faltando, a API
     // simplesmente mantém a OS em AWAITING_PART de novo.
     next.push('READY_FOR_PICKUP');
+  } else if (current === 'AWAITING_APPROVAL') {
+    // Ver comentário grande acima da função — de propósito, sem push
+    // nenhum aqui (nem APPROVED nem REJECTED manual).
   } else {
     const sequenceIndex = SEQUENTIAL_STATUSES.indexOf(current);
 
@@ -111,12 +125,6 @@ export function getValidNextStatuses(
       sequenceIndex < SEQUENTIAL_STATUSES.length - 1
     ) {
       next.push(SEQUENTIAL_STATUSES[sequenceIndex + 1]);
-    }
-
-    // REJECTED só é alcançável a partir de AWAITING_APPROVAL (rejeição
-    // registrada pela equipe, por telefone).
-    if (current === 'AWAITING_APPROVAL') {
-      next.push('REJECTED');
     }
   }
 

@@ -39,9 +39,13 @@ export type IUrgencyLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
 // Espelha o schema ServiceOrder do openapi.yaml — snake_case, sem
 // conversão. Alguns campos (aprovação/rejeição pelo cliente, nota
-// fiscal, link público) existem no schema real mas ainda não são usados
-// por nenhuma tela deste admin — fora do escopo desta 1ª entrega do
-// Kanban (ver CLAUDE.md, "Ordens de Serviço").
+// fiscal) existem no schema real mas ainda não são usados por nenhuma
+// tela deste admin. `public_tracking_token`/`public_link_expires_at`
+// passaram a ser usados em 04/12/2026 (link público de acompanhamento,
+// ver `/acompanhar/[token]` e `src/utils/publicTrackingLink.ts`) — o
+// token já existe desde a criação da OS (gerado no servidor, ver
+// `prisma-service-orders-repository.ts` da API), então nenhuma mudança
+// de API foi necessária, só expor o campo aqui.
 export interface IServiceOrder {
   id: string;
   workshop_id: string;
@@ -67,6 +71,8 @@ export interface IServiceOrder {
   created_at: string;
   updated_at: string;
   items: IServiceOrderItem[];
+  public_tracking_token: string;
+  public_link_expires_at: string | null;
 }
 
 export interface IUseServiceOrdersParams {
@@ -98,6 +104,14 @@ export function useServiceOrders({
 }: IUseServiceOrdersParams) {
   return useQuery({
     queryKey: ['service-orders', { status, searchParam, page, perPage }],
+    // Polling de 15s, sempre ativo (decisão confirmada com o usuário em
+    // 04/12/2026) — a aprovação/rejeição do orçamento pelo cliente
+    // (`AWAITING_APPROVAL` -> `APPROVED`/`REJECTED`) agora só acontece
+    // pelo link público de acompanhamento, fora do controle da equipe;
+    // sem polling, a lista só mostraria essa mudança depois de um F5
+    // manual. `refetchIntervalInBackground` fica no padrão do TanStack
+    // Query (desligado) — não busca com a aba em segundo plano.
+    refetchInterval: 15000,
     queryFn: async (): Promise<IUseServiceOrdersResult> => {
       const response = await api.get('/service-orders', {
         params: {

@@ -43,6 +43,16 @@ import { IUser, useAuth } from '@/hooks/auth';
 //                        arquivo). Listar fotos (GET) não tem restrição
 //                        nenhuma — os 3 papéis veem as fotos, só
 //                        registrar/apagar é que soma.
+//  - canRegeneratePublicLink: POST /service-orders/:id/public-link/
+//                        regenerate — 403 pra MECHANIC na API (ver
+//                        openapi.yaml). Mesmo papel de canManagePayments/
+//                        canManageChecklistPhotos, mantida separada pelo
+//                        mesmo motivo (ação de verdade distinta: invalida
+//                        o link que já pode ter sido compartilhado com o
+//                        cliente). Ver o link de acompanhamento em si na
+//                        Lista/modal de Ordens de Serviço — mostrar/
+//                        copiar o link não tem restrição nenhuma (só
+//                        regenerar).
 export interface IPermissions {
   canManageCustomers: boolean;
   canDeleteCustomer: boolean;
@@ -55,6 +65,7 @@ export interface IPermissions {
   canManageTeam: boolean;
   canManagePayments: boolean;
   canManageChecklistPhotos: boolean;
+  canRegeneratePublicLink: boolean;
 }
 
 function getPermissions(role: IUser['role'] | undefined): IPermissions {
@@ -74,6 +85,7 @@ function getPermissions(role: IUser['role'] | undefined): IPermissions {
     canManageTeam: isAdmin,
     canManagePayments: isAdmin || isReceptionist,
     canManageChecklistPhotos: isAdmin || isReceptionist,
+    canRegeneratePublicLink: isAdmin || isReceptionist,
   };
 }
 
