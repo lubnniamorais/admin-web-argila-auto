@@ -47,13 +47,30 @@ function requiredCoercedNumber(message: string) {
   );
 }
 
-// Mesma ideia, só que pra campo OPCIONAL (quantity/minimumStock no
-// cadastro de peça) — '' também vira undefined, mas aqui undefined é
-// válido (a API aplica o default dela quando o campo nem é enviado).
-const optionalCoercedInt = zod.preprocess(
-  (value) => (value === '' ? undefined : value),
-  zod.coerce.number().int().min(0, 'Não pode ser negativo').optional()
-);
+// "Quantidade inicial" e "Estoque mínimo" do cadastro/edição de Peça
+// viraram SelectPicker (decisão confirmada com o usuário, 03/12/2026 —
+// antes eram number livre e OPCIONAIS, com default 0/1 aplicado pela
+// API quando omitidos; agora são obrigatórios e só aceitam um valor de
+// uma lista fechada 0-100). Como o SelectPicker sempre entrega string
+// (ver SelectPickerFormControl), o schema aqui só garante que algo foi
+// selecionado — o `Number(...)` acontece na hora de montar o corpo da
+// requisição (ver mutationFn de criar/editar peça, mais abaixo).
+const requiredQuantityOption = zod
+  .string()
+  .trim()
+  .min(1, 'Selecione a quantidade inicial');
+const requiredMinimumStockOption = zod
+  .string()
+  .trim()
+  .min(1, 'Selecione o estoque mínimo');
+
+// 0 a 100, de 1 em 1 — faixa confirmada com o usuário (cobre o volume
+// típico de estoque de peça de oficina). Reaproveitada nos dois campos
+// (mesmo papel conceitual: "quantas unidades").
+const STOCK_QUANTITY_OPTIONS = Array.from({ length: 101 }, (_, value) => ({
+  label: String(value),
+  value: String(value),
+}));
 
 // Terceira variante: OBRIGATÓRIO, inteiro, e maior que zero — usado na
 // quantidade do movimento de estoque, onde zero nunca é um valor válido
@@ -76,8 +93,8 @@ const createPartFormSchema = zod.object({
   description: zod.string().trim().optional(),
   costPrice: requiredCoercedNumber('Informe o preço de custo'),
   salePrice: requiredCoercedNumber('Informe o preço de venda'),
-  quantity: optionalCoercedInt,
-  minimumStock: optionalCoercedInt,
+  quantity: requiredQuantityOption,
+  minimumStock: requiredMinimumStockOption,
   maintenanceCategory: zod.string().min(1, 'Selecione a categoria'),
 });
 
@@ -95,10 +112,7 @@ const editPartFormSchema = zod.object({
   description: zod.string().trim().optional(),
   costPrice: requiredCoercedNumber('Informe o preço de custo'),
   salePrice: requiredCoercedNumber('Informe o preço de venda'),
-  minimumStock: zod.coerce
-    .number({ invalid_type_error: 'Informe o estoque mínimo' })
-    .int()
-    .min(0, 'Não pode ser negativo'),
+  minimumStock: requiredMinimumStockOption,
   active: zod.boolean(),
   maintenanceCategory: zod.string().min(1, 'Selecione a categoria'),
 });
@@ -190,7 +204,7 @@ function ActiveBadge({ active }: { active: boolean }) {
   );
 }
 
-export default function ProdutosPage() {
+export default function PecasEServicosPage() {
   const queryClient = useQueryClient();
   const { canManageCatalog } = usePermissions();
 
@@ -245,8 +259,8 @@ export default function ProdutosPage() {
       description: '',
       costPrice: '' as unknown as number,
       salePrice: '' as unknown as number,
-      quantity: '' as unknown as number,
-      minimumStock: '' as unknown as number,
+      quantity: '',
+      minimumStock: '',
       maintenanceCategory: '',
     },
   });
@@ -272,11 +286,11 @@ export default function ProdutosPage() {
           description: description || null,
           costPrice,
           salePrice,
-          // undefined aqui é de propósito (ver optionalCoercedInt) — o
-          // axios/JSON.stringify simplesmente omite a chave, e a API
-          // aplica o default dela (0/1) quando o campo não é enviado.
-          quantity,
-          minimumStock,
+          // `quantity`/`minimumStock` chegam como string do SelectPicker
+          // (ver requiredQuantityOption/requiredMinimumStockOption) — a
+          // API espera número de verdade no corpo.
+          quantity: Number(quantity),
+          minimumStock: Number(minimumStock),
           maintenanceCategory,
         });
       },
@@ -329,7 +343,7 @@ export default function ProdutosPage() {
       description: '',
       costPrice: '' as unknown as number,
       salePrice: '' as unknown as number,
-      minimumStock: '' as unknown as number,
+      minimumStock: '',
       active: true,
       maintenanceCategory: '',
     },
@@ -346,7 +360,9 @@ export default function ProdutosPage() {
       description: editingPart.description ?? '',
       costPrice: editingPart.cost_price,
       salePrice: editingPart.sale_price,
-      minimumStock: editingPart.minimum_stock,
+      // SelectPicker trabalha com string — o valor salvo (número) vira
+      // texto só pra bater com a opção certa da lista 0-100.
+      minimumStock: String(editingPart.minimum_stock),
       active: editingPart.active,
       maintenanceCategory: editingPart.maintenance_category,
     });
@@ -376,7 +392,9 @@ export default function ProdutosPage() {
           description: description || null,
           costPrice,
           salePrice,
-          minimumStock,
+          // minimumStock chega como string do SelectPicker — ver
+          // requiredMinimumStockOption, mais acima.
+          minimumStock: Number(minimumStock),
           active,
           maintenanceCategory,
         });
@@ -759,11 +777,11 @@ export default function ProdutosPage() {
 
   return (
     <AppShell
-      title='Produtos'
+      title='Peças e Serviços'
       subtitle='Peças em estoque e catálogo de serviços'
     >
       <Head>
-        <title>Produtos | ArgilaAuto</title>
+        <title>Peças e Serviços | ArgilaAuto</title>
       </Head>
 
       <RadixTabs.Root
@@ -1212,6 +1230,10 @@ export default function ProdutosPage() {
             data={MAINTENANCE_CATEGORY_OPTIONS}
           />
 
+          {/* min={0} nos dois — pedido do usuário (03/12/2026): preço
+              nunca é negativo, trava a setinha do campo number pra não
+              descer de zero (o Zod já bloqueava com mensagem de erro,
+              mas dava pra chegar lá pela setinha ↓). */}
           <div className='flex gap-3'>
             <div className='flex-1'>
               <InputFormControl
@@ -1219,6 +1241,7 @@ export default function ProdutosPage() {
                 name='costPrice'
                 label='Preço de custo (R$)'
                 type='number'
+                min={0}
                 step='0.01'
                 placeholder='0,00'
               />
@@ -1229,6 +1252,7 @@ export default function ProdutosPage() {
                 name='salePrice'
                 label='Preço de venda (R$)'
                 type='number'
+                min={0}
                 step='0.01'
                 placeholder='0,00'
               />
@@ -1237,21 +1261,21 @@ export default function ProdutosPage() {
 
           <div className='flex gap-3'>
             <div className='flex-1'>
-              <InputFormControl
+              <SelectPickerFormControl
                 control={createPartControl}
                 name='quantity'
-                label='Quantidade inicial (opcional)'
-                type='number'
-                placeholder='0'
+                label='Quantidade inicial'
+                placeholder='Selecione'
+                data={STOCK_QUANTITY_OPTIONS}
               />
             </div>
             <div className='flex-1'>
-              <InputFormControl
+              <SelectPickerFormControl
                 control={createPartControl}
                 name='minimumStock'
-                label='Estoque mínimo (opcional)'
-                type='number'
-                placeholder='1'
+                label='Estoque mínimo'
+                placeholder='Selecione'
+                data={STOCK_QUANTITY_OPTIONS}
               />
             </div>
           </div>
@@ -1325,6 +1349,8 @@ export default function ProdutosPage() {
             data={MAINTENANCE_CATEGORY_OPTIONS}
           />
 
+          {/* min={0} — ver comentário no mesmo par de campos do
+              cadastro, acima. */}
           <div className='flex gap-3'>
             <div className='flex-1'>
               <InputFormControl
@@ -1332,6 +1358,7 @@ export default function ProdutosPage() {
                 name='costPrice'
                 label='Preço de custo (R$)'
                 type='number'
+                min={0}
                 step='0.01'
               />
             </div>
@@ -1341,6 +1368,7 @@ export default function ProdutosPage() {
                 name='salePrice'
                 label='Preço de venda (R$)'
                 type='number'
+                min={0}
                 step='0.01'
               />
             </div>
@@ -1362,11 +1390,12 @@ export default function ProdutosPage() {
               />
             </div>
             <div className='flex-1'>
-              <InputFormControl
+              <SelectPickerFormControl
                 control={editPartControl}
                 name='minimumStock'
                 label='Estoque mínimo'
-                type='number'
+                placeholder='Selecione'
+                data={STOCK_QUANTITY_OPTIONS}
               />
             </div>
           </div>
@@ -1594,11 +1623,13 @@ export default function ProdutosPage() {
             data={MAINTENANCE_CATEGORY_OPTIONS}
           />
 
+          {/* min={0} — mesmo motivo dos preços de Peça, acima. */}
           <InputFormControl
             control={createServiceControl}
             name='defaultPrice'
             label='Preço padrão (R$)'
             type='number'
+            min={0}
             step='0.01'
             placeholder='0,00'
           />
@@ -1646,11 +1677,13 @@ export default function ProdutosPage() {
             data={MAINTENANCE_CATEGORY_OPTIONS}
           />
 
+          {/* min={0} — mesmo motivo do cadastro, acima. */}
           <InputFormControl
             control={editServiceControl}
             name='defaultPrice'
             label='Preço padrão (R$)'
             type='number'
+            min={0}
             step='0.01'
           />
 

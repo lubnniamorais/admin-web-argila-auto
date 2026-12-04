@@ -236,7 +236,7 @@ export default function DashboardPage() {
               value={lowStockCount}
               delta={
                 <Link
-                  href='/produtos'
+                  href='/pecas-e-servicos'
                   className='underline-offset-2 hover:underline'
                 >
                   {lowStockCount > 0 ? 'requer reposição' : 'tudo normal'}

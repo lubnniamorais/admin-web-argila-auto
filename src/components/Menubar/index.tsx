@@ -6,6 +6,7 @@ import {
   GearSix,
   type Icon,
   Package,
+  Receipt,
   Users,
   UsersThree,
 } from 'phosphor-react';
@@ -35,13 +36,29 @@ const NAV_GROUPS: NavGroup[] = [
         href: '/ordens-de-servico',
         icon: ClipboardText,
       },
+      // Novo em 03/12/2026 — pagamentos deixaram de ser uma aba dentro
+      // do modal de detalhes da OS (ficava "muito amontoado", pedido do
+      // usuário) e viraram esta tela própria. Visível pros 3 papéis,
+      // igual Ordens de Serviço — `canManagePayments` só controla as
+      // ações (registrar/confirmar/cancelar) dentro da tela, não o item
+      // do menu (ver src/pages/pagamentos/index.page.tsx).
+      { label: 'Pagamentos', href: '/pagamentos', icon: Receipt },
     ],
   },
   {
     label: 'Cadastros',
     items: [
       { label: 'Clientes & Veículos', href: '/clientes-veiculos', icon: Users },
-      { label: 'Produtos', href: '/produtos', icon: Package },
+      // Rótulo trocado de "Produtos" pra "Peças e Serviços" em
+      // 03/12/2026 (pedido do usuário) — a tela cadastra as duas coisas
+      // (abas Peças/Serviços), "Produtos" não deixava isso claro. Rota
+      // (pasta `src/pages/`) renomeada junto, de /produtos pra
+      // /pecas-e-servicos, pra ficar coerente com o rótulo do menu.
+      {
+        label: 'Peças e Serviços',
+        href: '/pecas-e-servicos',
+        icon: Package,
+      },
     ],
   },
   {

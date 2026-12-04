@@ -680,16 +680,17 @@ export default function ConfiguracoesPage() {
                     placeholder='00000-000'
                   />
                 </div>
-                <div className='mb-4'>
-                  <Button
-                    type='button'
-                    onClick={handleSearchAddressByZipCode}
-                    disabled={isLoadingSearchAddressByZipCode}
-                    className='w-auto! px-4'
-                  >
-                    <MagnifyingGlass size={18} />
-                  </Button>
-                </div>
+                {/* Sem margem extra no botão — ver signup/index.page.tsx
+                    pra explicação completa do bug de alinhamento que o
+                    `div.mb-4` causava aqui (corrigido 03/12/2026). */}
+                <Button
+                  type='button'
+                  onClick={handleSearchAddressByZipCode}
+                  disabled={isLoadingSearchAddressByZipCode}
+                  className='w-auto! px-4'
+                >
+                  <MagnifyingGlass size={18} />
+                </Button>
               </div>
               <div className='flex gap-3'>
                 <div className='flex-3'>

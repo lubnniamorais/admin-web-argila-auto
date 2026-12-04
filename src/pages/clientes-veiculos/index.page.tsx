@@ -1313,16 +1313,17 @@ export default function ClientesVeiculosPage() {
                 placeholder='00000-000'
               />
             </div>
-            <div className='mb-4'>
-              <Button
-                type='button'
-                onClick={handleSearchCreateAddressByZipCode}
-                disabled={isLoadingSearchCreateAddressByZipCode}
-                className='w-auto! px-4'
-              >
-                <MagnifyingGlass size={18} />
-              </Button>
-            </div>
+            {/* Sem margem extra no botão — ver signup/index.page.tsx pra
+                explicação completa do bug de alinhamento que o
+                `div.mb-4` causava aqui (corrigido 03/12/2026). */}
+            <Button
+              type='button'
+              onClick={handleSearchCreateAddressByZipCode}
+              disabled={isLoadingSearchCreateAddressByZipCode}
+              className='w-auto! px-4'
+            >
+              <MagnifyingGlass size={18} />
+            </Button>
           </div>
           <div className='flex gap-3'>
             <div className='flex-3'>
@@ -1441,11 +1442,18 @@ export default function ClientesVeiculosPage() {
             </div>
           </div>
 
+          {/* `min={0}` trava as setinhas do input number pra não
+              descerem de zero — pedido do usuário (03/12/2026): o Zod já
+              bloqueava negativo com mensagem de erro, mas dava pra
+              CHEGAR a um valor negativo clicando na setinha pra baixo a
+              partir de 0 (o navegador decrementa sem limite nenhum sem
+              esse atributo). Quilometragem nunca é negativa. */}
           <InputFormControl
             control={createControl}
             name='vehicleCurrentMileage'
             label='Quilometragem atual'
             type='number'
+            min={0}
             placeholder='0'
           />
 
@@ -1523,16 +1531,17 @@ export default function ClientesVeiculosPage() {
                 placeholder='00000-000'
               />
             </div>
-            <div className='mb-4'>
-              <Button
-                type='button'
-                onClick={handleSearchEditAddressByZipCode}
-                disabled={isLoadingSearchEditAddressByZipCode}
-                className='w-auto! px-4'
-              >
-                <MagnifyingGlass size={18} />
-              </Button>
-            </div>
+            {/* Sem margem extra no botão — ver signup/index.page.tsx pra
+                explicação completa do bug de alinhamento que o
+                `div.mb-4` causava aqui (corrigido 03/12/2026). */}
+            <Button
+              type='button'
+              onClick={handleSearchEditAddressByZipCode}
+              disabled={isLoadingSearchEditAddressByZipCode}
+              className='w-auto! px-4'
+            >
+              <MagnifyingGlass size={18} />
+            </Button>
           </div>
           <div className='flex gap-3'>
             <div className='flex-3'>
@@ -1676,11 +1685,14 @@ export default function ClientesVeiculosPage() {
             </div>
           </div>
 
+          {/* min={0} — ver comentário no mesmo campo do cadastro
+              combinado (vehicleCurrentMileage), acima. */}
           <InputFormControl
             control={vehicleControl}
             name='currentMileage'
             label='Quilometragem atual'
             type='number'
+            min={0}
             placeholder='0'
           />
 

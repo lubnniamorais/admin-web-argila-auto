@@ -1,14 +1,17 @@
 import { zodResolver } from '@hookform/resolvers/zod';
+import * as RadixTabs from '@radix-ui/react-tabs';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import Head from 'next/head';
-import { MagnifyingGlass, Plus } from 'phosphor-react';
-import { useEffect, useState } from 'react';
-import { SubmitHandler, useForm } from 'react-hook-form';
+import { MagnifyingGlass, Plus, Sparkle, Trash } from 'phosphor-react';
+import { ChangeEvent, useEffect, useState } from 'react';
+import { Controller, SubmitHandler, useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
+import { tv } from 'tailwind-variants';
 import { z as zod } from 'zod';
 
 import { AppShell } from '@/components/AppShell';
+import { Dialog } from '@/components/Dialog';
 import { AlertDialog } from '@/components/Form/AlertDialog';
 import { buttonClassName, Button } from '@/components/Form/Button';
 import { IComboboxOption } from '@/components/Form/Combobox';
@@ -16,14 +19,31 @@ import { ComboboxFormControl } from '@/components/Form/ComboboxFormControl';
 import { InputFormControl } from '@/components/Form/InputFormControl';
 import { SelectPickerFormControl } from '@/components/Form/SelectPickerFormControl';
 import { TextareaFormControl } from '@/components/Form/TextareaFormControl';
-import { Dialog } from '@/components/Dialog';
 import { Pagination } from '@/components/Pagination';
 import { SegmentedControl } from '@/components/SegmentedControl';
-import { ServiceOrderDetailsModal } from '@/components/ServiceOrderDetailsModal';
 import { ICustomer, useCustomers } from '@/hooks/customers';
-import { IServiceOrder, useServiceOrders } from '@/hooks/serviceOrders';
+import { IPart, useParts } from '@/hooks/parts';
+import {
+  IServiceOrderChecklistPhoto,
+  useServiceOrderChecklistPhotos,
+} from '@/hooks/serviceOrderChecklistPhotos';
+import {
+  IServiceOrder,
+  IServiceOrderItem,
+  IUrgencyLevel,
+  useServiceOrderItemNames,
+  useServiceOrders,
+} from '@/hooks/serviceOrders';
+import { IService, useServices } from '@/hooks/services';
 import { useWorkshop } from '@/hooks/workshop';
 import { api } from '@/lib/apiClient';
+import {
+  CHECKLIST_PHASE_LABEL,
+  CHECKLIST_PHOTO_CATEGORY_LABEL,
+  CHECKLIST_PHOTO_CATEGORY_OPTIONS,
+  CHECKLIST_PHOTO_CATEGORY_VALUES,
+  IChecklistPhase,
+} from '@/utils/checklistPhoto';
 import {
   formatDeliveryDate,
   getValidNextStatuses,
@@ -79,9 +99,11 @@ function formatCurrencyBRL(value: number): string {
 // Quilometragem 0 só faz sentido pra um veículo 0km (ano atual ou o
 // seguinte, mesmo critério usado em clientes-veiculos, ver CLAUDE.md
 // 02/12/2026) — pra qualquer ano anterior, é quase sempre erro de
-// digitação. `vehicle.year` vem de ICustomerVehicle (hooks/customers.ts),
-// não faz parte do schema da OS (só `vehicleId` é submetido), por isso a
-// checagem acontece no handler de submit, não no Zod — ver
+// cadastro do veículo. Desde 03/12/2026 a quilometragem da OS nem é mais
+// um campo do formulário de criar OS (ver comentário em
+// createServiceOrderSchema, abaixo) — essa checagem virou um bloqueio
+// de "o veículo está com dado inconsistente, corrija antes" (toast, sem
+// campo pra apontar o erro), não mais uma validação de formulário — ver
 // handleCreateServiceOrder mais abaixo.
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -100,21 +122,97 @@ function requiredCoercedNumber(message: string) {
   );
 }
 
+// Abas Dados/Peças e Serviços/Fotos do modal de detalhes — decisão
+// confirmada com o usuário em 02/12/2026 (modal tinha tudo empilhado,
+// sem deixar claro onde cada coisa estava); "Pagamentos" saiu de vez
+// daqui em 03/12/2026 e virou a tela própria `/pagamentos`. Mesmo
+// componente/estilo já usado nas abas Peças/Serviços de
+// `/pecas-e-servicos` (Radix Tabs de verdade, não botões com estado
+// local).
+const tabTrigger = tv({
+  base: '-mb-px border-b-2 border-transparent px-3 py-2 text-[13px] font-bold text-text-muted transition-colors data-[state=active]:border-clay data-[state=active]:text-clay',
+});
+
+type IOrderDetailsTab = 'dados' | 'itens' | 'fotos';
+
 // ============ SCHEMA: NOVA ORDEM DE SERVIÇO ============
+// `currentMileage` NÃO é mais um campo deste formulário (pedido do
+// usuário, 03/12/2026 — mesmo dia em que a quilometragem virou
+// somente-leitura na aba Dados de uma OS já aberta, ver comentário em
+// editServiceOrderSchema). A quilometragem registrada na OS é sempre
+// `vehicle.current_mileage` do veículo escolhido, lida direto do
+// cadastro do veículo (nunca digitada aqui) — ver
+// `handleCreateServiceOrder`, que busca esse valor na hora de montar o
+// corpo da requisição, e o bloco somente-leitura no JSX mais abaixo.
 const createServiceOrderSchema = zod.object({
   customerId: zod.string().min(1, 'Selecione um cliente'),
   vehicleId: zod.string().min(1, 'Selecione um veículo'),
-  currentMileage: requiredCoercedNumber('Quilometragem é obrigatória'),
   customerComplaint: zod.string().trim().min(1, 'Descreva a queixa do cliente'),
   estimatedDeliveryDate: zod.string().optional(),
 });
 type ICreateServiceOrderFormData = zod.infer<typeof createServiceOrderSchema>;
 
+// ============ SCHEMA: EDITAR DADOS DA OS (PUT /service-orders) ============
+// `currentMileage` NÃO entra aqui (pedido do usuário, 03/12/2026) — esse
+// dado "pertence" ao cadastro do veículo (Clientes & Veículos), não a
+// cada OS individual; editar por aqui dava a entender errado que
+// quilometragem é algo que muda OS a OS. O `PUT /service-orders` da API
+// continua EXIGINDO esse campo no corpo (não é opcional lá), então
+// `handleUpdateOrder` manda `selectedOrder.current_mileage` direto (o
+// valor que já veio da OS, nunca editado pela pessoa) — ver mutationFn
+// mais abaixo. O valor em si continua visível, só que somente-leitura,
+// no bloco "Quilometragem (na abertura)" no topo da aba Dados (não
+// duplicado aqui).
+const editServiceOrderSchema = zod.object({
+  customerComplaint: zod.string().trim().min(1, 'Descreva a queixa do cliente'),
+  diagnosis: zod.string().optional(),
+  estimatedDeliveryDate: zod.string().optional(),
+});
+type IEditServiceOrderFormData = zod.infer<typeof editServiceOrderSchema>;
+
+// ============ SCHEMA: ADICIONAR PEÇA OU SERVIÇO (POST .../items) ============
+const addItemSchema = zod.object({
+  type: zod.enum(['PART', 'SERVICE']),
+  itemId: zod.string().min(1, 'Selecione uma peça ou serviço'),
+  quantity: requiredCoercedNumber('Quantidade é obrigatória').refine(
+    (value) => value >= 1,
+    'Quantidade mínima é 1'
+  ),
+});
+type IAddItemFormData = zod.infer<typeof addItemSchema>;
+
+// ============ SCHEMA: REGISTRAR FOTO DE CHECKLIST (POST .../checklist-photos) ============
+// `phase` fica fora do schema de propósito — é a aba selecionada
+// (Entrada/Saída) no momento do envio, não um campo do formulário (ver
+// `checklistPhase` no componente). O arquivo em si também fica fora do
+// schema do RHF — mesmo padrão já usado no admin-web-amip (museus/criar):
+// estado local (`selectedPhotoFile`) em vez de `register`/`Controller`,
+// já que nenhum componente deste projeto sabe lidar com
+// `<input type='file'>` controlado ainda (primeiro upload de arquivo do
+// projeto).
+const ALLOWED_PHOTO_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_PHOTO_SIZE_BYTES = 5 * 1024 * 1024;
+
+const uploadChecklistPhotoSchema = zod.object({
+  category: zod.enum(CHECKLIST_PHOTO_CATEGORY_VALUES, {
+    message: 'Selecione a categoria',
+  }),
+  caption: zod.string().optional(),
+});
+type IUploadChecklistPhotoFormData = zod.infer<
+  typeof uploadChecklistPhotoSchema
+>;
+
 export default function OrdensDeServicoPage() {
   const queryClient = useQueryClient();
   const { data: workshop } = useWorkshop();
   const isPro = workshop?.subscription.plan === 'PRO';
-  const { canCreateServiceOrder, canCancelServiceOrder } = usePermissions();
+  const {
+    canCreateServiceOrder,
+    canCancelServiceOrder,
+    canSubmitUrgencyFeedback,
+    canManageChecklistPhotos,
+  } = usePermissions();
 
   const [cancelConfirmOrder, setCancelConfirmOrder] =
     useState<IServiceOrder | null>(null);
@@ -203,14 +301,12 @@ export default function OrdensDeServicoPage() {
     handleSubmit: handleCreateSubmit,
     reset: resetCreateForm,
     setValue: setCreateValue,
-    setError: setCreateError,
     watch: watchCreateValue,
   } = useForm<ICreateServiceOrderFormData>({
     resolver: zodResolver(createServiceOrderSchema),
     defaultValues: {
       customerId: '',
       vehicleId: '',
-      currentMileage: '' as unknown as number,
       customerComplaint: '',
       estimatedDeliveryDate: '',
     },
@@ -218,7 +314,12 @@ export default function OrdensDeServicoPage() {
 
   const { mutateAsync: createOrderMutate, isPending: isCreatingOrder } =
     useMutation({
-      mutationFn: async (formData: ICreateServiceOrderFormData) => {
+      // `currentMileage` chega à parte, nunca do formulário (ver
+      // handleCreateServiceOrder) — sempre o valor já cadastrado no
+      // veículo escolhido.
+      mutationFn: async (
+        formData: ICreateServiceOrderFormData & { currentMileage: number }
+      ) => {
         const response = await api.post('/service-orders', {
           customerId: formData.customerId,
           vehicleId: formData.vehicleId,
@@ -246,7 +347,6 @@ export default function OrdensDeServicoPage() {
     resetCreateForm({
       customerId: '',
       vehicleId: '',
-      currentMileage: '' as unknown as number,
       customerComplaint: '',
       estimatedDeliveryDate: '',
     });
@@ -262,19 +362,29 @@ export default function OrdensDeServicoPage() {
       (item) => item.id === formData.vehicleId
     );
 
-    if (
-      vehicle &&
-      !isBrandNewVehicleYear(vehicle.year) &&
-      formData.currentMileage === 0
-    ) {
-      setCreateError('currentMileage', {
-        message: `Quilometragem não pode ser 0 pra um veículo de ${vehicle.year} — só é aceito pra veículo 0km (${CURRENT_YEAR} ou ${CURRENT_YEAR + 1}).`,
-      });
+    if (!vehicle) {
+      toast.error('Selecione um veículo válido.');
+      return;
+    }
+
+    // Veículo com quilometragem 0 cadastrada, mas não é do ano atual/
+    // seguinte — dado inconsistente no CADASTRO DO VEÍCULO (não dá mais
+    // pra "corrigir aqui", já que o campo nem existe mais neste
+    // formulário desde 03/12/2026). Bloqueia a criação da OS e manda a
+    // pessoa corrigir o veículo primeiro, em vez de deixar passar um
+    // valor que provavelmente está errado.
+    if (!isBrandNewVehicleYear(vehicle.year) && vehicle.current_mileage === 0) {
+      toast.error(
+        `A quilometragem cadastrada pro veículo (${vehicle.plate ?? 'sem placa'}) está em 0 km, o que não é válido pra um veículo de ${vehicle.year} — corrija em Clientes & Veículos antes de abrir a OS.`
+      );
       return;
     }
 
     try {
-      await createOrderMutate(formData);
+      await createOrderMutate({
+        ...formData,
+        currentMileage: vehicle.current_mileage,
+      });
       closeCreateModal();
     } catch {
       // erro já tratado no onError da mutation acima.
@@ -296,27 +406,15 @@ export default function OrdensDeServicoPage() {
     value: vehicle.id,
   }));
 
-  // Autopreenche a quilometragem atual com a do veículo escolhido — pedido
-  // do usuário (28/11/2026): antes o campo nascia sempre vazio, mesmo o
-  // veículo já tendo `current_mileage` cadastrado. Continua editável
-  // depois (só um valor inicial, não trava no que veio do cadastro) — o
-  // mecânico pode sobrescrever se o odômetro mudou desde o último
-  // registro.
+  // Veículo escolhido no form — usado só pra MOSTRAR a quilometragem
+  // (somente-leitura, ver JSX mais abaixo) e pra limpar o veículo
+  // selecionado quando o cliente muda. A quilometragem em si nunca é
+  // um campo do formulário (ver createServiceOrderSchema acima) — o
+  // valor exibido aqui é lido direto do cadastro do veículo, sempre.
   const watchedVehicleId = watchCreateValue('vehicleId');
-
-  useEffect(() => {
-    if (!watchedVehicleId) {
-      return;
-    }
-
-    const vehicle = selectedCustomer?.vehicles.find(
-      (item) => item.id === watchedVehicleId
-    );
-
-    if (vehicle) {
-      setCreateValue('currentMileage', vehicle.current_mileage);
-    }
-  }, [watchedVehicleId]);
+  const vehicleForMileageDisplay = selectedCustomer?.vehicles.find(
+    (item) => item.id === watchedVehicleId
+  );
   // END FUNCTIONS (modal: nova OS)
 
   // FUNCTIONS (lista de OS)
@@ -324,8 +422,8 @@ export default function OrdensDeServicoPage() {
   // confirmada com o usuário: a Lista já cobria tudo que o board fazia,
   // com usabilidade melhor pra quem não pensa em "fluxo de colunas" no
   // dia a dia). Mesmo padrão de busca+paginação já usado em
-  // Clientes/Produtos. Filtro rápido de status (`statusFilter`) substitui
-  // a antiga página `/orcamentos` desde 28/11/2026 — ver
+  // Clientes/Peças e Serviços. Filtro rápido de status (`statusFilter`)
+  // substitui a antiga página `/orcamentos` desde 28/11/2026 — ver
   // `STATUS_FILTER_GROUPS` acima.
   const [listSearchInput, setListSearchInput] = useState('');
   const [listSearchParam, setListSearchParam] = useState('');
@@ -361,19 +459,463 @@ export default function OrdensDeServicoPage() {
   // END FUNCTIONS (lista de OS)
 
   // FUNCTIONS (modal: detalhes da OS)
-  // O modal em si (edição, itens, urgência por IA) foi extraído em
-  // 04/11/2026 pra `ServiceOrderDetailsModal` (nasceu compartilhado com a
-  // antiga página `/orcamentos`, removida em 28/11/2026 — ver comentário
-  // em `STATUS_FILTER_GROUPS` acima; o componente continua existindo,
-  // agora usado só aqui) — aqui só fica o que é específico desta tela:
-  // qual OS está selecionada, lida sempre de dentro de `listData` (não um
-  // snapshot do clique, mesmo racional já documentado no componente).
+  // Até 03/12/2026 esse modal inteiro (edição, itens, urgência por IA,
+  // fotos de checklist e pagamentos) vivia num componente à parte,
+  // `ServiceOrderDetailsModal` — extraído em 04/11/2026 porque, na
+  // época, DUAS páginas (esta e a extinta `/orcamentos`) abriam o MESMO
+  // modal pra MESMA entidade. `/orcamentos` foi removida em 28/11/2026
+  // (virou o filtro `statusFilter` acima) e Pagamentos virou a tela
+  // própria `/pagamentos` em 03/12/2026 — com só ESTA página usando o
+  // modal, o motivo original de extrair deixou de existir (ver
+  // CLAUDE.md), então ele voltou pra cá, mesmo padrão de
+  // Clientes & Veículos/Peças e Serviços (tudo num `index.page.tsx` só).
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
+  // Lido sempre de dentro de `listData` (nunca um snapshot do clique) —
+  // mesmo bug/correção já documentado no movimento de estoque de Peças e
+  // Serviços (31/10/2026): sem isso, editar a OS ou adicionar um item não
+  // atualizaria o que o modal já aberto mostra.
   const selectedOrder = selectedOrderId
     ? (listData?.serviceOrders.find((order) => order.id === selectedOrderId) ??
       null)
     : null;
+
+  // Sempre volta pra aba "Dados" ao abrir uma OS diferente — sem isso, a
+  // pessoa podia reabrir outra OS e cair direto numa aba que ficou
+  // selecionada da OS anterior, sem ver o essencial primeiro.
+  const [activeDetailsTab, setActiveDetailsTab] =
+    useState<IOrderDetailsTab>('dados');
+
+  useEffect(() => {
+    setActiveDetailsTab('dados');
+  }, [selectedOrderId]);
+
+  function closeDetailsModal() {
+    setSelectedOrderId(null);
+  }
+
+  // FUNCTIONS (editar dados da OS)
+  const {
+    control: editControl,
+    handleSubmit: handleEditSubmit,
+    reset: resetEditForm,
+  } = useForm<IEditServiceOrderFormData>({
+    resolver: zodResolver(editServiceOrderSchema),
+    // Bug real corrigido em 23/11/2026, achado testando com RECEPTIONIST/
+    // MECHANIC: sem defaultValues, os campos nascem undefined (input não
+    // controlado) e só recebem valor real no useEffect logo abaixo
+    // (resetEditForm) — React avisa no console toda vez que o modal abre
+    // ("changing an uncontrolled input to be controlled"). Mesmo padrão
+    // já usado no form de criar OS, logo acima.
+    defaultValues: {
+      customerComplaint: '',
+      diagnosis: '',
+      estimatedDeliveryDate: '',
+    },
+  });
+
+  useEffect(() => {
+    if (!selectedOrder) {
+      return;
+    }
+
+    resetEditForm({
+      customerComplaint: selectedOrder.customer_complaint,
+      diagnosis: selectedOrder.diagnosis ?? '',
+      estimatedDeliveryDate: selectedOrder.estimated_delivery_date
+        ? selectedOrder.estimated_delivery_date.slice(0, 10)
+        : '',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedOrder?.id]);
+
+  const { mutateAsync: updateOrderMutate, isPending: isUpdatingOrder } =
+    useMutation({
+      mutationFn: async (formData: IEditServiceOrderFormData) => {
+        if (!selectedOrder) {
+          throw new Error('Nenhuma OS selecionada.');
+        }
+
+        const response = await api.put('/service-orders', {
+          id: selectedOrder.id,
+          // Sempre o valor que já veio na OS, nunca editado pela pessoa
+          // aqui — ver comentário em editServiceOrderSchema acima. A API
+          // exige esse campo no corpo mesmo sem mudar.
+          currentMileage: selectedOrder.current_mileage,
+          customerComplaint: formData.customerComplaint,
+          diagnosis: formData.diagnosis || null,
+          estimatedDeliveryDate: formData.estimatedDeliveryDate
+            ? new Date(formData.estimatedDeliveryDate).toISOString()
+            : null,
+        });
+
+        return response.data.service_order as IServiceOrder;
+      },
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: ['service-orders'] });
+        toast.success('Ordem de serviço atualizada.');
+      },
+      onError: () => {
+        toast.error('Não foi possível salvar as alterações.');
+      },
+    });
+
+  const handleUpdateOrder: SubmitHandler<IEditServiceOrderFormData> = async (
+    formData
+  ) => {
+    try {
+      await updateOrderMutate(formData);
+    } catch {
+      // erro já tratado no onError da mutation acima.
+    }
+  };
+  // END FUNCTIONS (editar dados da OS)
+
+  // FUNCTIONS (peças/serviços da OS — busca/seleção no catálogo)
+  // O formulário de adicionar item nasce escondido (decisão confirmada
+  // com o usuário em 02/12/2026, junto com a mudança pra abas) — "+
+  // Adicionar item" revela o formulário no lugar de ficar sempre visível
+  // embaixo da lista; fecha sozinho ao adicionar com sucesso (ver
+  // handleAddItem) ou ao cancelar.
+  const [isAddItemFormOpen, setIsAddItemFormOpen] = useState(false);
+  const [itemSearchInput, setItemSearchInput] = useState('');
+  const [itemSearchParam, setItemSearchParam] = useState('');
+  const [selectedItemLabel, setSelectedItemLabel] = useState('');
+
+  useEffect(() => {
+    setIsAddItemFormOpen(false);
+  }, [selectedOrderId]);
+
+  useEffect(() => {
+    const timeoutId = setTimeout(() => {
+      setItemSearchParam(itemSearchInput);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => clearTimeout(timeoutId);
+  }, [itemSearchInput]);
+
+  const { data: itemPartsData, isLoading: isLoadingItemParts } = useParts({
+    page: 1,
+    perPage: 8,
+    searchParam: itemSearchParam,
+  });
+  const { data: itemServicesData, isLoading: isLoadingItemServices } =
+    useServices({ page: 1, perPage: 8, searchParam: itemSearchParam });
+
+  const {
+    control: addItemControl,
+    handleSubmit: handleAddItemSubmit,
+    watch: watchAddItem,
+    setValue: setAddItemValue,
+    reset: resetAddItemForm,
+  } = useForm<IAddItemFormData>({
+    resolver: zodResolver(addItemSchema),
+    defaultValues: { type: 'PART', itemId: '', quantity: 1 },
+  });
+
+  const addItemType = watchAddItem('type');
+
+  const itemOptions: IComboboxOption[] =
+    addItemType === 'PART'
+      ? (itemPartsData?.parts ?? []).map((part: IPart) => ({
+          value: part.id,
+          label: part.name,
+          description: `${part.sku} · ${formatCurrencyBRL(part.sale_price)}`,
+        }))
+      : (itemServicesData?.services ?? []).map((service: IService) => ({
+          value: service.id,
+          label: service.name,
+          description: formatCurrencyBRL(service.default_price),
+        }));
+
+  const { mutateAsync: addItemMutate, isPending: isAddingItem } = useMutation({
+    mutationFn: async (formData: IAddItemFormData) => {
+      if (!selectedOrder) {
+        throw new Error('Nenhuma OS selecionada.');
+      }
+
+      const response = await api.post(
+        `/service-orders/${selectedOrder.id}/items`,
+        {
+          type: formData.type,
+          partId: formData.type === 'PART' ? formData.itemId : undefined,
+          serviceId: formData.type === 'SERVICE' ? formData.itemId : undefined,
+          quantity: formData.quantity,
+        }
+      );
+
+      return {
+        serviceOrder: response.data.service_order as IServiceOrder,
+        // Só presente quando a peça adicionada não tinha estoque
+        // suficiente numa OS já em IN_PROGRESS/AWAITING_PART — a API já
+        // moveu a OS pra AWAITING_PART sozinha em vez de bloquear (ver
+        // "Aguardando peça automático" no CLAUDE.md da API, 28/11/2026).
+        missingStockInfo: response.data.missing_stock_info as
+          | {
+              part_name: string;
+              part_sku: string;
+              missing_quantity: number;
+            }
+          | undefined,
+      };
+    },
+    onSuccess: ({ missingStockInfo }) => {
+      queryClient.invalidateQueries({ queryKey: ['service-orders'] });
+
+      if (missingStockInfo) {
+        toast.warning(
+          `Item adicionado, mas falta estoque — a OS foi pra "Aguardando peça": ${missingStockInfo.part_name} (faltam ${missingStockInfo.missing_quantity}).`
+        );
+        return;
+      }
+
+      toast.success('Item adicionado.');
+    },
+    onError: (error) => {
+      if (axios.isAxiosError(error) && error.response?.status === 400) {
+        toast.error('Estoque insuficiente pra essa peça.');
+        return;
+      }
+
+      toast.error('Não foi possível adicionar o item.');
+    },
+  });
+
+  const handleAddItem: SubmitHandler<IAddItemFormData> = async (formData) => {
+    try {
+      await addItemMutate(formData);
+      resetAddItemForm({ type: formData.type, itemId: '', quantity: 1 });
+      setSelectedItemLabel('');
+      setItemSearchInput('');
+      setIsAddItemFormOpen(false);
+    } catch {
+      // erro já tratado no onError da mutation acima.
+    }
+  };
+
+  function handleCancelAddItem() {
+    resetAddItemForm({ type: 'PART', itemId: '', quantity: 1 });
+    setSelectedItemLabel('');
+    setItemSearchInput('');
+    setIsAddItemFormOpen(false);
+  }
+
+  const [itemToRemove, setItemToRemove] = useState<IServiceOrderItem | null>(
+    null
+  );
+  const itemNames = useServiceOrderItemNames(selectedOrder?.items ?? []);
+
+  const { mutate: removeItemMutate, isPending: isRemovingItem } = useMutation({
+    mutationFn: async (item: IServiceOrderItem) => {
+      if (!selectedOrder) {
+        throw new Error('Nenhuma OS selecionada.');
+      }
+
+      const response = await api.delete(
+        `/service-orders/${selectedOrder.id}/items/${item.id}`
+      );
+
+      return response.data.service_order as IServiceOrder;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['service-orders'] });
+      toast.success('Item removido.');
+      setItemToRemove(null);
+    },
+    onError: () => {
+      toast.error('Não foi possível remover o item.');
+    },
+  });
+  // END FUNCTIONS (peças/serviços da OS)
+
+  // FUNCTIONS (urgência por IA — feedback do mecânico)
+  const {
+    mutate: submitUrgencyFeedbackMutate,
+    isPending: isSubmittingFeedback,
+  } = useMutation({
+    mutationFn: async (level: IUrgencyLevel) => {
+      if (!selectedOrder) {
+        throw new Error('Nenhuma OS selecionada.');
+      }
+
+      const response = await api.patch(
+        `/service-orders/${selectedOrder.id}/urgency-feedback`,
+        { level }
+      );
+
+      return response.data.service_order as IServiceOrder;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['service-orders'] });
+      toast.success('Feedback registrado.');
+    },
+    onError: () => {
+      toast.error('Não foi possível registrar o feedback.');
+    },
+  });
+  // END FUNCTIONS (urgência por IA)
+
+  // FUNCTIONS (fotos de checklist)
+  // Sem checagem de role pra LISTAR (GET .../checklist-photos) — os 3
+  // papéis veem as fotos, igual à API. canManageChecklistPhotos só
+  // controla as ações (registrar/apagar), ver utils/permissions.ts.
+  const [checklistPhase, setChecklistPhase] =
+    useState<IChecklistPhase>('CHECK_IN');
+  const { data: checklistPhotos } = useServiceOrderChecklistPhotos(
+    selectedOrder?.id,
+    checklistPhase
+  );
+
+  useEffect(() => {
+    setChecklistPhase('CHECK_IN');
+  }, [selectedOrderId]);
+
+  function getChecklistPhotoUrl(photo: IServiceOrderChecklistPhoto): string {
+    return `${process.env.NEXT_PUBLIC_API_URL}${photo.photo_url}`;
+  }
+
+  const [selectedPhotoFile, setSelectedPhotoFile] = useState<File | null>(null);
+  // Força o <input type='file'> a remontar (limpo) depois de um upload
+  // com sucesso — React não controla `value` de input de arquivo por
+  // segurança do navegador, então trocar a `key` é o jeito padrão de
+  // "resetar" sem precisar de ref.
+  const [photoFileInputKey, setPhotoFileInputKey] = useState(0);
+
+  function handleSelectPhotoFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+
+    if (file && !ALLOWED_PHOTO_MIME_TYPES.includes(file.type)) {
+      toast.error(
+        'Tipo de arquivo não aceito. Envie uma imagem JPEG, PNG ou WEBP.'
+      );
+      setSelectedPhotoFile(null);
+      setPhotoFileInputKey((key) => key + 1);
+      return;
+    }
+
+    if (file && file.size > MAX_PHOTO_SIZE_BYTES) {
+      toast.error('Arquivo maior que 5MB.');
+      setSelectedPhotoFile(null);
+      setPhotoFileInputKey((key) => key + 1);
+      return;
+    }
+
+    setSelectedPhotoFile(file);
+  }
+
+  const {
+    control: uploadPhotoControl,
+    handleSubmit: handleUploadPhotoSubmit,
+    reset: resetUploadPhotoForm,
+  } = useForm<IUploadChecklistPhotoFormData>({
+    resolver: zodResolver(uploadChecklistPhotoSchema),
+    defaultValues: {
+      // '' força escolha ativa — mesmo truque de cast já usado pro campo
+      // de papel em /equipe (nenhuma categoria é "mais provável" o
+      // suficiente pra vir pré-selecionada).
+      category: '' as unknown as IUploadChecklistPhotoFormData['category'],
+      caption: '',
+    },
+  });
+
+  const { mutateAsync: uploadPhotoMutate, isPending: isUploadingPhoto } =
+    useMutation({
+      mutationFn: async (formData: IUploadChecklistPhotoFormData) => {
+        if (!selectedOrder) {
+          throw new Error('Nenhuma OS selecionada.');
+        }
+
+        if (!selectedPhotoFile) {
+          throw new Error('Nenhuma foto selecionada.');
+        }
+
+        const payload = new FormData();
+        payload.append('phase', checklistPhase);
+        payload.append('category', formData.category);
+        if (formData.caption) {
+          payload.append('caption', formData.caption);
+        }
+        payload.append('photo', selectedPhotoFile);
+
+        await api.post(
+          `/service-orders/${selectedOrder.id}/checklist-photos`,
+          payload,
+          { headers: { 'Content-Type': 'multipart/form-data' } }
+        );
+      },
+      onSuccess: () => {
+        queryClient.invalidateQueries({
+          queryKey: ['service-order-checklist-photos', selectedOrder?.id],
+        });
+        toast.success('Foto registrada.');
+      },
+      onError: (error) => {
+        // Os dois 400 alcançáveis por aqui (tipo/tamanho inválido) já são
+        // bloqueados na validação do próprio input (handleSelectPhotoFile)
+        // — este fallback é só pra algo inesperado passar por eles mesmo
+        // assim (ex.: arquivo corrompido). Mensagem própria em vez da
+        // mensagem crua da API (ver CLAUDE.md).
+        if (axios.isAxiosError(error) && error.response?.status === 400) {
+          toast.error(
+            'Não foi possível enviar a foto — confira o tipo (JPEG/PNG/WEBP) e o tamanho (até 5MB).'
+          );
+          return;
+        }
+
+        toast.error('Não foi possível registrar a foto.');
+      },
+    });
+
+  const handleUploadPhoto: SubmitHandler<
+    IUploadChecklistPhotoFormData
+  > = async (formData) => {
+    if (!selectedPhotoFile) {
+      toast.error('Selecione uma foto.');
+      return;
+    }
+
+    try {
+      await uploadPhotoMutate(formData);
+      resetUploadPhotoForm({
+        category: '' as unknown as IUploadChecklistPhotoFormData['category'],
+        caption: '',
+      });
+      setSelectedPhotoFile(null);
+      setPhotoFileInputKey((key) => key + 1);
+    } catch {
+      // erro já tratado no onError da mutation acima.
+    }
+  };
+
+  // Apagar foto PEDE confirmação — mesmo padrão de qualquer ação
+  // destrutiva do projeto (remover item, excluir cliente, cancelar OS).
+  const [photoToDelete, setPhotoToDelete] =
+    useState<IServiceOrderChecklistPhoto | null>(null);
+
+  const { mutate: deletePhotoMutate, isPending: isDeletingPhoto } = useMutation(
+    {
+      mutationFn: async () => {
+        if (!selectedOrder || !photoToDelete) {
+          throw new Error('Nenhuma foto selecionada.');
+        }
+
+        await api.delete(
+          `/service-orders/${selectedOrder.id}/checklist-photos/${photoToDelete.id}`
+        );
+      },
+      onSuccess: () => {
+        queryClient.invalidateQueries({
+          queryKey: ['service-order-checklist-photos', selectedOrder?.id],
+        });
+        toast.success('Foto apagada.');
+        setPhotoToDelete(null);
+      },
+      onError: () => {
+        toast.error('Não foi possível apagar a foto.');
+      },
+    }
+  );
+  // END FUNCTIONS (fotos de checklist)
   // END FUNCTIONS (modal: detalhes da OS)
 
   return (
@@ -570,7 +1112,7 @@ export default function OrdensDeServicoPage() {
 
             {/* ===== CARDS (telas estreitas) — evita o scroll horizontal
                 da tabela abaixo de 880px, mesmo padrão já usado em
-                Clientes/Produtos. ===== */}
+                Clientes/Peças e Serviços. ===== */}
             <div className='mt-5 hidden max-[880px]:flex flex-col gap-3'>
               {listData.serviceOrders.map((order) => {
                 const nextStatuses = getValidNextStatuses(
@@ -747,13 +1289,30 @@ export default function OrdensDeServicoPage() {
             disabled={!selectedCustomer}
           />
 
-          <InputFormControl
-            control={createControl}
-            name='currentMileage'
-            label='Quilometragem atual'
-            type='number'
-            placeholder='0'
-          />
+          {/* Somente-leitura desde 03/12/2026 (pedido do usuário) —
+              mesmo motivo da aba Dados de uma OS já aberta: quilometragem
+              pertence ao cadastro do veículo (Clientes & Veículos), não
+              é algo que se digita aqui. Mostra o valor já cadastrado do
+              veículo escolhido; pra mudar, edita o veículo antes de
+              abrir a OS. */}
+          <div>
+            <label
+              htmlFor='create-order-current-mileage'
+              className='mt-4 mb-1.5 block text-[11.5px] font-bold uppercase tracking-[0.04em] text-text-muted'
+            >
+              Quilometragem atual
+            </label>
+            <input
+              id='create-order-current-mileage'
+              value={
+                vehicleForMileageDisplay
+                  ? `${vehicleForMileageDisplay.current_mileage.toLocaleString('pt-BR')} km`
+                  : 'Selecione o veículo'
+              }
+              disabled
+              className='w-full rounded-[9px] border border-border-strong bg-surface-2 px-3.5 py-2.5 text-sm text-text-muted outline-none'
+            />
+          </div>
 
           <TextareaFormControl
             control={createControl}
@@ -778,10 +1337,446 @@ export default function OrdensDeServicoPage() {
       </Dialog>
       {/* ============ FIM MODAL: NOVA ORDEM DE SERVIÇO ============ */}
 
-      <ServiceOrderDetailsModal
-        order={selectedOrder}
-        onClose={() => setSelectedOrderId(null)}
-      />
+      {/* ============ MODAL: DETALHES DA OS ============ */}
+      <Dialog
+        open={selectedOrder !== null}
+        onOpenChange={(open) => !open && closeDetailsModal()}
+        title={selectedOrder?.order_code ?? ''}
+        description={
+          selectedOrder
+            ? `${selectedOrder.vehicle.brand} ${selectedOrder.vehicle.model} · ${selectedOrder.customer.name}`
+            : ''
+        }
+        size='lg'
+      >
+        {selectedOrder && (
+          <RadixTabs.Root
+            value={activeDetailsTab}
+            onValueChange={(value) =>
+              setActiveDetailsTab(value as IOrderDetailsTab)
+            }
+          >
+            <RadixTabs.List className='flex gap-1 border-b border-border'>
+              <RadixTabs.Trigger value='dados' className={tabTrigger()}>
+                Dados
+              </RadixTabs.Trigger>
+              {/* Rótulo "Peças e Serviços" (antes "Itens", trocado em
+                  03/12/2026 — pedido do usuário) — mesmo termo do menu
+                  lateral, por consistência de vocabulário no app
+                  inteiro. */}
+              <RadixTabs.Trigger value='itens' className={tabTrigger()}>
+                Peças e Serviços
+              </RadixTabs.Trigger>
+              <RadixTabs.Trigger value='fotos' className={tabTrigger()}>
+                Fotos
+              </RadixTabs.Trigger>
+            </RadixTabs.List>
+
+            {/* ===== ABA: DADOS ===== */}
+            {/* `min-h-[420px]` nas 3 abas (ver as outras mais abaixo) —
+                pedido do usuário (03/12/2026): sem isso, o modal
+                encolhia/crescia toda vez que trocava de aba (cada
+                RadixTabs.Content só ocupa a altura do próprio conteúdo),
+                o que dava a impressão de "a tela ficou menor" quando na
+                verdade só a aba ativa tinha pouco conteúdo (ex.: Peças e
+                Serviços vazia). O valor é só um piso — aba com mais
+                conteúdo que isso continua crescendo normalmente, com
+                scroll do Dialog (`max-h-[85vh] overflow-y-auto`)
+                cuidando do resto. */}
+            <RadixTabs.Content value='dados'>
+              <div className='mt-4 flex min-h-[420px] flex-col gap-5'>
+                <div>
+                  <span
+                    className={`inline-flex rounded-full px-2.5 py-1 text-[12px] font-bold ${ORDER_STATUS_BADGE_CLASSNAME[selectedOrder.status]}`}
+                  >
+                    {ORDER_STATUS_LABEL[selectedOrder.status]}
+                  </span>
+                  <p className='mt-1.5 text-[12px] text-text-muted'>
+                    O status muda pelo seletor "Mudar status" na lista, não por
+                    aqui.
+                  </p>
+                </div>
+
+                <div className='grid grid-cols-2 gap-3 rounded-[9px] border border-border bg-surface-2 p-3 text-[13px]'>
+                  <div>
+                    <div className='text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                      Veículo
+                    </div>
+                    <div className='font-mono'>
+                      {selectedOrder.vehicle.plate ?? '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className='text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                      Quilometragem (na abertura)
+                    </div>
+                    <div>
+                      {selectedOrder.current_mileage.toLocaleString('pt-BR')} km
+                    </div>
+                  </div>
+                </div>
+
+                {isPro && (
+                  <div className='rounded-[9px] border border-border bg-surface p-3'>
+                    <div className='flex items-center gap-2'>
+                      <Sparkle size={15} weight='fill' className='text-clay' />
+                      <span className='text-[13px] font-bold'>
+                        Urgência por IA
+                      </span>
+                      <span className='rounded-full bg-clay-soft px-2 py-0.5 text-[10.5px] font-extrabold uppercase tracking-wide text-clay-deep'>
+                        Pro
+                      </span>
+                    </div>
+
+                    {selectedOrder.ai_urgency_suggestion ? (
+                      <>
+                        <span
+                          className={`mt-2 inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-bold ${URGENCY_LEVEL_BADGE_CLASSNAME[selectedOrder.ai_urgency_suggestion]}`}
+                        >
+                          {
+                            URGENCY_LEVEL_LABEL[
+                              selectedOrder.ai_urgency_suggestion
+                            ]
+                          }
+                        </span>
+                        {selectedOrder.ai_urgency_reason && (
+                          <p className='mt-1.5 text-[12.5px] text-text-muted'>
+                            {selectedOrder.ai_urgency_reason}
+                          </p>
+                        )}
+
+                        {canSubmitUrgencyFeedback && (
+                          <div className='mt-3'>
+                            <p className='mb-1.5 text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                              {selectedOrder.mechanic_urgency_feedback
+                                ? 'Sua avaliação'
+                                : 'Você concorda com essa urgência?'}
+                            </p>
+                            <div className='flex flex-wrap gap-1.5'>
+                              {(
+                                [
+                                  'LOW',
+                                  'MEDIUM',
+                                  'HIGH',
+                                  'CRITICAL',
+                                ] as IUrgencyLevel[]
+                              ).map((level) => (
+                                <button
+                                  key={level}
+                                  type='button'
+                                  disabled={isSubmittingFeedback}
+                                  onClick={() =>
+                                    submitUrgencyFeedbackMutate(level)
+                                  }
+                                  className={`rounded-full px-2.5 py-1 text-[11.5px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                                    selectedOrder.mechanic_urgency_feedback ===
+                                    level
+                                      ? URGENCY_LEVEL_BADGE_CLASSNAME[level]
+                                      : 'bg-surface-2 text-text-muted hover:bg-border'
+                                  }`}
+                                >
+                                  {URGENCY_LEVEL_LABEL[level]}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className='mt-2 text-[12.5px] text-text-muted'>
+                        Ainda sem sugestão da IA pra essa OS.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <form onSubmit={handleEditSubmit(handleUpdateOrder)} noValidate>
+                  {/* Campo de quilometragem removido daqui (03/12/2026,
+                      pedido do usuário) — ver comentário em
+                      editServiceOrderSchema, bem acima neste arquivo. O
+                      valor continua visível, só leitura, no grid
+                      "Quilometragem (na abertura)" logo no topo desta
+                      aba. */}
+                  <TextareaFormControl
+                    control={editControl}
+                    name='customerComplaint'
+                    label='Queixa do cliente'
+                  />
+                  <TextareaFormControl
+                    control={editControl}
+                    name='diagnosis'
+                    label='Diagnóstico (opcional)'
+                  />
+                  <InputFormControl
+                    control={editControl}
+                    name='estimatedDeliveryDate'
+                    label='Previsão de entrega (opcional)'
+                    type='date'
+                  />
+
+                  <div className='mt-4'>
+                    <Button type='submit' disabled={isUpdatingOrder}>
+                      {isUpdatingOrder ? 'Salvando...' : 'Salvar alterações'}
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            </RadixTabs.Content>
+
+            {/* ===== ABA: PEÇAS E SERVIÇOS ===== */}
+            <RadixTabs.Content value='itens'>
+              <div className='mt-4 min-h-[420px]'>
+                {/* Sem <h3> repetindo "Peças e Serviços" aqui — já é o
+                    nome da própria aba, logo acima (mesmo padrão da aba
+                    Fotos, que também não repete). */}
+                <div className='flex items-center justify-end'>
+                  {!isAddItemFormOpen && (
+                    <button
+                      type='button'
+                      onClick={() => setIsAddItemFormOpen(true)}
+                      className='inline-flex items-center gap-1 text-[12.5px] font-semibold text-clay hover:underline'
+                    >
+                      <Plus size={13} />
+                      Adicionar item
+                    </button>
+                  )}
+                </div>
+
+                {selectedOrder.items.length === 0 ? (
+                  <p className='mt-1.5 text-[12.5px] text-text-muted'>
+                    Nenhum item adicionado ainda.
+                  </p>
+                ) : (
+                  <div className='mt-2 flex flex-col gap-1.5'>
+                    {selectedOrder.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className='flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-2 text-[12.5px]'
+                      >
+                        <div className='min-w-0'>
+                          <p className='truncate font-semibold'>
+                            {itemNames[item.part_id ?? item.service_id ?? ''] ??
+                              'Carregando...'}
+                          </p>
+                          <p className='text-text-muted'>
+                            {item.quantity}x{' '}
+                            {formatCurrencyBRL(item.unit_price)}
+                          </p>
+                        </div>
+                        <div className='flex shrink-0 items-center gap-2'>
+                          <span className='font-mono font-semibold'>
+                            {formatCurrencyBRL(item.subtotal)}
+                          </span>
+                          <button
+                            type='button'
+                            onClick={() => setItemToRemove(item)}
+                            aria-label='Remover item'
+                            className='text-text-muted transition-colors hover:text-crit'
+                          >
+                            <Trash size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    <div className='mt-1 flex items-center justify-between border-t border-border pt-2 text-[13px] font-bold'>
+                      <span>Total</span>
+                      <span className='font-mono'>
+                        {formatCurrencyBRL(selectedOrder.total_amount)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {isAddItemFormOpen && (
+                  <form
+                    onSubmit={handleAddItemSubmit(handleAddItem)}
+                    noValidate
+                    className='mt-3 rounded-[9px] border border-border bg-surface-2 p-3'
+                  >
+                    <Controller
+                      control={addItemControl}
+                      name='type'
+                      render={({ field }) => (
+                        <SegmentedControl
+                          options={[
+                            { value: 'PART', label: 'Peça' },
+                            { value: 'SERVICE', label: 'Serviço' },
+                          ]}
+                          value={field.value}
+                          onChange={(value) => {
+                            field.onChange(value);
+                            setAddItemValue('itemId', '');
+                            setSelectedItemLabel('');
+                            setItemSearchInput('');
+                          }}
+                        />
+                      )}
+                    />
+
+                    <ComboboxFormControl
+                      control={addItemControl}
+                      name='itemId'
+                      label={addItemType === 'PART' ? 'Peça' : 'Serviço'}
+                      placeholder={
+                        addItemType === 'PART'
+                          ? 'Buscar peça...'
+                          : 'Buscar serviço...'
+                      }
+                      searchPlaceholder='Nome...'
+                      emptyLabel='Nenhum resultado.'
+                      options={itemOptions}
+                      searchValue={itemSearchInput}
+                      onSearchChange={setItemSearchInput}
+                      isLoading={
+                        addItemType === 'PART'
+                          ? isLoadingItemParts
+                          : isLoadingItemServices
+                      }
+                      selectedLabel={selectedItemLabel}
+                      onSelect={(option) => setSelectedItemLabel(option.label)}
+                    />
+
+                    <InputFormControl
+                      control={addItemControl}
+                      name='quantity'
+                      label='Quantidade'
+                      type='number'
+                      min={1}
+                    />
+
+                    <div className='mt-4 flex items-center gap-3'>
+                      <Button
+                        type='submit'
+                        variant='ghost'
+                        disabled={isAddingItem}
+                      >
+                        {isAddingItem ? 'Adicionando...' : 'Adicionar item'}
+                      </Button>
+                      <button
+                        type='button'
+                        onClick={handleCancelAddItem}
+                        className='text-[12.5px] font-semibold text-text-muted hover:underline'
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </RadixTabs.Content>
+
+            {/* ===== ABA: FOTOS ===== */}
+            <RadixTabs.Content value='fotos'>
+              <div className='mt-4 min-h-[420px]'>
+                <SegmentedControl
+                  options={[
+                    { value: 'CHECK_IN', label: 'Entrada' },
+                    { value: 'CHECK_OUT', label: 'Saída' },
+                  ]}
+                  value={checklistPhase}
+                  onChange={setChecklistPhase}
+                />
+
+                {!checklistPhotos || checklistPhotos.length === 0 ? (
+                  <p className='mt-2 text-[12.5px] text-text-muted'>
+                    Nenhuma foto de{' '}
+                    {CHECKLIST_PHASE_LABEL[checklistPhase].toLowerCase()}{' '}
+                    registrada ainda.
+                  </p>
+                ) : (
+                  <div className='mt-2 grid grid-cols-3 gap-2'>
+                    {checklistPhotos.map((photo) => (
+                      <div
+                        key={photo.id}
+                        className='relative overflow-hidden rounded-lg border border-border'
+                      >
+                        <a
+                          href={getChecklistPhotoUrl(photo)}
+                          target='_blank'
+                          rel='noreferrer'
+                        >
+                          {/* biome-ignore lint/performance/noImgElement: next/image com style custom já deu hydration mismatch nesta base (ver CLAUDE.md, pegadinha #2) — plain <img> pra um grid de thumbnails simples. */}
+                          <img
+                            src={getChecklistPhotoUrl(photo)}
+                            alt={CHECKLIST_PHOTO_CATEGORY_LABEL[photo.category]}
+                            className='aspect-square w-full object-cover'
+                          />
+                        </a>
+                        <div className='absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-black/60 px-1.5 py-1'>
+                          <span className='truncate text-[10.5px] font-semibold text-white'>
+                            {CHECKLIST_PHOTO_CATEGORY_LABEL[photo.category]}
+                          </span>
+                          {canManageChecklistPhotos && (
+                            <button
+                              type='button'
+                              onClick={() => setPhotoToDelete(photo)}
+                              aria-label='Apagar foto'
+                              className='shrink-0 text-white transition-colors hover:text-crit'
+                            >
+                              <Trash size={13} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {canManageChecklistPhotos && (
+                  <form
+                    onSubmit={handleUploadPhotoSubmit(handleUploadPhoto)}
+                    noValidate
+                    className='mt-3 rounded-[9px] border border-border bg-surface-2 p-3'
+                  >
+                    <SelectPickerFormControl
+                      control={uploadPhotoControl}
+                      name='category'
+                      label='Categoria'
+                      placeholder='Selecione'
+                      data={CHECKLIST_PHOTO_CATEGORY_OPTIONS}
+                    />
+
+                    <InputFormControl
+                      control={uploadPhotoControl}
+                      name='caption'
+                      label='Legenda (opcional)'
+                    />
+
+                    <div className='mt-3'>
+                      <label
+                        htmlFor='checklist-photo-file'
+                        className='mb-1.5 block text-[12.5px] font-semibold text-text'
+                      >
+                        Foto ({CHECKLIST_PHASE_LABEL[checklistPhase]})
+                      </label>
+                      <input
+                        id='checklist-photo-file'
+                        key={photoFileInputKey}
+                        type='file'
+                        accept='image/jpeg,image/png,image/webp'
+                        onChange={handleSelectPhotoFile}
+                        className='block w-full text-[12.5px] text-text-muted file:mr-3 file:rounded-lg file:border-0 file:bg-clay file:px-3 file:py-1.5 file:text-[12.5px] file:font-bold file:text-white'
+                      />
+                    </div>
+
+                    <div className='mt-4'>
+                      <Button
+                        type='submit'
+                        variant='ghost'
+                        disabled={isUploadingPhoto}
+                      >
+                        {isUploadingPhoto ? 'Enviando...' : 'Registrar foto'}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </RadixTabs.Content>
+          </RadixTabs.Root>
+        )}
+      </Dialog>
+      {/* ============ FIM MODAL: DETALHES DA OS ============ */}
 
       <AlertDialog
         open={cancelConfirmOrder !== null}
@@ -803,6 +1798,48 @@ export default function OrdensDeServicoPage() {
             { onSuccess: () => setCancelConfirmOrder(null) }
           );
         }}
+      />
+
+      <AlertDialog
+        open={itemToRemove !== null}
+        onOpenChange={(open) => !open && setItemToRemove(null)}
+        title='Remover item?'
+        description={`"${
+          itemToRemove
+            ? (itemNames[
+                itemToRemove.part_id ?? itemToRemove.service_id ?? ''
+              ] ?? 'Este item')
+            : ''
+        }" será removido da OS${
+          itemToRemove?.stock_deducted
+            ? ' — o estoque já baixado volta automaticamente'
+            : ''
+        }.`}
+        confirmLabel='Remover'
+        confirmLoadingLabel='Removendo...'
+        tone='destructive'
+        isLoading={isRemovingItem}
+        onConfirm={() => {
+          if (itemToRemove) {
+            removeItemMutate(itemToRemove);
+          }
+        }}
+      />
+
+      <AlertDialog
+        open={photoToDelete !== null}
+        onOpenChange={(open) => !open && setPhotoToDelete(null)}
+        title='Apagar foto?'
+        description={
+          photoToDelete
+            ? `Foto de "${CHECKLIST_PHOTO_CATEGORY_LABEL[photoToDelete.category]}" (${CHECKLIST_PHASE_LABEL[photoToDelete.phase]}) será apagada do checklist.`
+            : ''
+        }
+        tone='destructive'
+        confirmLabel='Apagar'
+        confirmLoadingLabel='Apagando...'
+        isLoading={isDeletingPhoto}
+        onConfirm={() => deletePhotoMutate()}
       />
     </AppShell>
   );

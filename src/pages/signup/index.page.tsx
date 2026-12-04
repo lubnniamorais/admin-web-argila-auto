@@ -391,16 +391,23 @@ export default function SignUpPage() {
                   placeholder='00000-000'
                 />
               </div>
-              <div className='mb-4'>
-                <Button
-                  type='button'
-                  onClick={handleSearchAddressByZipCode}
-                  disabled={isLoadingSearchAddressByZipCode}
-                  className='w-auto! px-4'
-                >
-                  <MagnifyingGlass size={18} />
-                </Button>
-              </div>
+              {/* Sem margem extra aqui — o `div.mb-4` que existia antes
+                  empurrava o botão pra CIMA do campo de CEP: a linha é
+                  `items-end` (alinha pelo fundo da caixa de cada item,
+                  margin incluída), e uma margem embaixo só no botão fazia
+                  o fundo da CAIXA dele "descer" mais que a do campo,
+                  puxando o conteúdo visível do botão pra cima da borda
+                  inferior do input — bug real, visto em print (02/12/2026
+                  → 03/12/2026), mesmo em todo lugar que usa este mesmo
+                  padrão (Signup/Configurações/Clientes & Veículos). */}
+              <Button
+                type='button'
+                onClick={handleSearchAddressByZipCode}
+                disabled={isLoadingSearchAddressByZipCode}
+                className='w-auto! px-4'
+              >
+                <MagnifyingGlass size={18} />
+              </Button>
             </div>
             <div className='flex gap-3'>
               <div className='flex-3'>

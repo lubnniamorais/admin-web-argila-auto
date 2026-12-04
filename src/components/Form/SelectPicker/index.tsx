@@ -1,5 +1,5 @@
 import * as RadixSelect from '@radix-ui/react-select';
-import { CaretDown, Check } from 'phosphor-react';
+import { CaretDown, CaretUp, Check } from 'phosphor-react';
 
 // Reconstruído a partir do template antigo (ver CLAUDE.md, "Componentes
 // legados ainda quebrados") — só faltava `tailwind-variants` (já
@@ -69,7 +69,25 @@ export function SelectPicker({
             sideOffset={4}
             className='z-50 overflow-hidden rounded-[9px] border border-border bg-surface shadow-[0_8px_24px_-12px_rgba(43,36,32,0.3)]'
           >
-            <RadixSelect.Viewport className='max-h-72 p-1'>
+            {/* `overflow-y-auto` é o que de fato liga a rolagem — sem
+                isso, o `max-h-72` sozinho só corta as opções que não
+                cabem (inacessíveis, sem barra nenhuma), não limita com
+                scroll. Bug real visto em Peça/Serviço (17 categorias de
+                manutenção, só ~8 cabiam) — corrigido 03/12/2026.
+                `ScrollUpButton`/`ScrollDownButton` abaixo foram
+                adicionados na mesma correção, depois do usuário notar
+                que a rolagem funcionava mas não tinha NENHUMA pista
+                visual disso — a barra de rolagem nativa do navegador
+                fica praticamente invisível no tema escuro deste projeto
+                (cor baixo-contraste contra `bg-surface`). Esses dois
+                componentes são o padrão do próprio Radix pra esse
+                problema: uma seta aparece no topo/fundo da lista só
+                quando tem mais opção pra ver naquela direção — não
+                depende de como o navegador desenha a barra nativa. */}
+            <RadixSelect.ScrollUpButton className='flex h-6 cursor-pointer items-center justify-center text-text-muted'>
+              <CaretUp size={14} />
+            </RadixSelect.ScrollUpButton>
+            <RadixSelect.Viewport className='max-h-72 overflow-y-auto p-1'>
               {data.map((item) => (
                 <RadixSelect.Item
                   key={item.value}
@@ -83,6 +101,9 @@ export function SelectPicker({
                 </RadixSelect.Item>
               ))}
             </RadixSelect.Viewport>
+            <RadixSelect.ScrollDownButton className='flex h-6 cursor-pointer items-center justify-center text-text-muted'>
+              <CaretDown size={14} />
+            </RadixSelect.ScrollDownButton>
           </RadixSelect.Content>
         </RadixSelect.Portal>
       </RadixSelect.Root>
