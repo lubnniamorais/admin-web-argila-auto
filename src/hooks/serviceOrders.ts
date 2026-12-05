@@ -63,6 +63,11 @@ export interface IServiceOrder {
   received_at: string;
   estimated_delivery_date: string | null;
   delivered_at: string | null;
+  // Novo em 05/12/2026 — só não-null enquanto status === 'AWAITING_PART';
+  // guarda o destino de verdade (IN_PROGRESS ou READY_FOR_PICKUP) que o
+  // "tentar de novo" (getValidNextStatuses) tem que pedir — nunca
+  // adivinhado/hardcoded no front. Ver api-argila-auto/CLAUDE.md.
+  awaiting_part_target_status: IOrderStatus | null;
   ai_urgency_suggestion: IUrgencyLevel | null;
   ai_urgency_reason: string | null;
   ai_urgency_generated_at: string | null;

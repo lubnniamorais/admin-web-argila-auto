@@ -1059,7 +1059,9 @@ export default function OrdensDeServicoPage() {
                   {listData.serviceOrders.map((order) => {
                     const nextStatuses = getValidNextStatuses(
                       order.status,
-                      canCancelServiceOrder
+                      canCancelServiceOrder,
+                      order.items.some((item) => item.stock_deducted),
+                      order.awaiting_part_target_status
                     );
                     const urgency = isPro ? order.ai_urgency_suggestion : null;
                     const isOverdue = isOrderOverdue(order);
@@ -1189,7 +1191,9 @@ export default function OrdensDeServicoPage() {
               {listData.serviceOrders.map((order) => {
                 const nextStatuses = getValidNextStatuses(
                   order.status,
-                  canCancelServiceOrder
+                  canCancelServiceOrder,
+                  order.items.some((item) => item.stock_deducted),
+                  order.awaiting_part_target_status
                 );
                 const urgency = isPro ? order.ai_urgency_suggestion : null;
                 const isOverdue = isOrderOverdue(order);

@@ -3,10 +3,12 @@ import { format } from '@formkit/tempo';
 // `OrderStatus` da API (ver openapi.yaml, schema ServiceOrder) — sequência
 // estrita pedível PENDING_QUOTE -> AWAITING_APPROVAL -> APPROVED ->
 // IN_PROGRESS -> READY_FOR_PICKUP -> COMPLETED, mais REJECTED (só sai de
-// AWAITING_APPROVAL, pode voltar pra lá), CANCELED (final, de qualquer
-// status não-final) e AWAITING_PART (desde 28/11/2026, NUNCA pedido
-// manualmente — só a API decide aterrissar a OS lá sozinha, por falta de
-// estoque; ver getValidNextStatuses) — ver CLAUDE.md, seção "Status da OS".
+// AWAITING_APPROVAL, pode voltar pra lá), CANCELED (alcançável de
+// qualquer status não-final, EXCETO READY_FOR_PICKUP desde 05/12/2026 —
+// ver getValidNextStatuses) e AWAITING_PART (desde 28/11/2026, NUNCA
+// pedido manualmente — só a API decide aterrissar a OS lá sozinha, por
+// falta de estoque; ver getValidNextStatuses) — ver CLAUDE.md, seção
+// "Status da OS".
 export type IOrderStatus =
   | 'PENDING_QUOTE'
   | 'AWAITING_APPROVAL'
@@ -96,9 +98,28 @@ const SEQUENTIAL_STATUSES: IOrderStatus[] = [
 // duas (`APPROVED`/`REJECTED`) é oferecida mais a partir daqui — só
 // `CANCELED` continua manual (via `canCancel` abaixo), igual a qualquer
 // outro status não-final.
+//
+// `hasDeductedStockItem` (novo em 05/12/2026) — reflete
+// `order.items.some((item) => item.stock_deducted)`, lido pelo chamador
+// (não importa `IServiceOrderItem` aqui de propósito, mesmo motivo de
+// `isOrderOverdue` logo abaixo: evitar import circular com
+// `hooks/serviceOrders.ts`, que já importa `IOrderStatus` daqui). Só
+// importa quando `current === 'AWAITING_PART'` — ver comentário sobre
+// `CANCELED` mais abaixo.
+//
+// `awaitingPartTargetStatus` (novo em 05/12/2026, mesmo `order` que
+// `hasDeductedStockItem` acima) — reflete `order.awaiting_part_target_status`
+// da API: o destino de VERDADE guardado quando a OS caiu em
+// AWAITING_PART (IN_PROGRESS se ela nem tinha começado a ser
+// trabalhada; READY_FOR_PICKUP se só faltou a última peça). Bug real
+// corrigido nesta mesma data: antes, "tentar de novo" sempre oferecia
+// READY_FOR_PICKUP hardcoded, fazendo uma OS pular direto pra "Pronto
+// para retirada" mesmo o serviço nunca tendo sido feito de verdade.
 export function getValidNextStatuses(
   current: IOrderStatus,
-  canCancel: boolean
+  canCancel: boolean,
+  hasDeductedStockItem: boolean,
+  awaitingPartTargetStatus: IOrderStatus | null
 ): IOrderStatus[] {
   const next: IOrderStatus[] = [];
 
@@ -109,11 +130,13 @@ export function getValidNextStatuses(
     next.push('AWAITING_APPROVAL');
   } else if (current === 'AWAITING_PART') {
     // Nunca é pedido manualmente (ver comentário em SEQUENTIAL_STATUSES)
-    // — mas a OS pode estar aqui (a API colocou sozinha), e o jeito de
-    // tentar sair é pedir o próximo passo normal da sequência
-    // (READY_FOR_PICKUP). Se a peça ainda estiver faltando, a API
-    // simplesmente mantém a OS em AWAITING_PART de novo.
-    next.push('READY_FOR_PICKUP');
+    // — mas a OS pode estar aqui (a API colocou sozinha), e o único jeito
+    // de tentar sair é pedir EXATAMENTE o destino guardado em
+    // `awaitingPartTargetStatus` (a API rejeita com 400 se pedir o
+    // outro). Se vier `null` por algum motivo (não deveria acontecer,
+    // mas defensivamente), assume IN_PROGRESS — nunca "Pronto para
+    // retirada" sem ter certeza de que o serviço foi feito de verdade.
+    next.push(awaitingPartTargetStatus ?? 'IN_PROGRESS');
   } else if (current === 'AWAITING_APPROVAL') {
     // Ver comentário grande acima da função — de propósito, sem push
     // nenhum aqui (nem APPROVED nem REJECTED manual).
@@ -128,11 +151,27 @@ export function getValidNextStatuses(
     }
   }
 
-  // CANCELED é alcançável de qualquer status não-final — COMPLETED e
-  // CANCELED em si nunca aparecem aqui (nenhuma transição sai deles).
+  // CANCELED é alcançável de qualquer status não-final, EXCETO
+  // IN_PROGRESS e READY_FOR_PICKUP (desde 05/12/2026, decisões
+  // confirmadas com o usuário, nessa ordem) — nos dois, toda peça da OS
+  // já foi baixada de verdade do estoque (chegar em IN_PROGRESS SEMPRE
+  // significa isso — senão a OS teria ficado em AWAITING_PART), cancelar
+  // reverteria estoque que já foi usado no carro. COMPLETED e CANCELED
+  // em si nunca aparecem aqui (nenhuma transição sai deles).
+  //
+  // AWAITING_PART é condicional (mesma decisão, mesma data) — só aceita
+  // CANCELED se NENHUM item já foi baixado (`hasDeductedStockItem`
+  // false): essa OS pode ter uma peça já baixada (tinha estoque) e outra
+  // não (faltou) — se já baixou alguma, bloqueia pelo mesmo motivo de
+  // IN_PROGRESS/READY_FOR_PICKUP.
   const isFinal = current === 'COMPLETED' || current === 'CANCELED';
+  const cannotCancelAnymore =
+    isFinal ||
+    current === 'IN_PROGRESS' ||
+    current === 'READY_FOR_PICKUP' ||
+    (current === 'AWAITING_PART' && hasDeductedStockItem);
 
-  if (!isFinal && canCancel) {
+  if (!cannotCancelAnymore && canCancel) {
     next.push('CANCELED');
   }
 
