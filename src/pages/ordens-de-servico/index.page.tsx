@@ -709,14 +709,45 @@ export default function OrdensDeServicoPage() {
         // de "Aguardando peça automático").
         autoMovedToAwaitingApproval: response.data
           .auto_moved_to_awaiting_approval as boolean | undefined,
+        // Só presente quando a peça adicionada não tem estoque suficiente
+        // numa OS ainda em PENDING_QUOTE/AWAITING_APPROVAL/APPROVED — nunca
+        // bloqueia nem muda status (diferente de missingStockInfo acima),
+        // é só um aviso pra equipe encomendar a peça com antecedência (ver
+        // "Aviso de estoque insuficiente em qualquer status" no CLAUDE.md
+        // da API, 05/12/2026).
+        stockWarning: response.data.stock_warning as
+          | {
+              part_name: string;
+              part_sku: string;
+              missing_quantity: number;
+            }
+          | undefined,
       };
     },
-    onSuccess: ({ missingStockInfo, autoMovedToAwaitingApproval }) => {
+    onSuccess: ({
+      missingStockInfo,
+      autoMovedToAwaitingApproval,
+      stockWarning,
+    }) => {
       queryClient.invalidateQueries({ queryKey: ['service-orders'] });
 
       if (missingStockInfo) {
         toast.warning(
           `Item adicionado, mas falta estoque — a OS foi pra "Aguardando peça": ${missingStockInfo.part_name} (faltam ${missingStockInfo.missing_quantity}).`
+        );
+        return;
+      }
+
+      if (stockWarning && autoMovedToAwaitingApproval) {
+        toast.warning(
+          `Item adicionado — orçamento movido pra "Aguardando aprovação". Atenção: estoque insuficiente de ${stockWarning.part_name} (faltam ${stockWarning.missing_quantity}) — considere encomendar.`
+        );
+        return;
+      }
+
+      if (stockWarning) {
+        toast.warning(
+          `Item adicionado. Atenção: estoque insuficiente de ${stockWarning.part_name} (faltam ${stockWarning.missing_quantity}) — considere encomendar.`
         );
         return;
       }
