@@ -50,6 +50,7 @@ import {
   CHECKLIST_PHOTO_CATEGORY_OPTIONS,
   CHECKLIST_PHOTO_CATEGORY_VALUES,
   IChecklistPhase,
+  IChecklistPhotoCategory,
 } from '@/utils/checklistPhoto';
 import {
   formatDeliveryDate,
@@ -763,6 +764,22 @@ export default function OrdensDeServicoPage() {
     },
     onError: (error) => {
       if (axios.isAxiosError(error) && error.response?.status === 400) {
+        // `code` distingue os 2 motivos de 400 desse endpoint desde
+        // 06/12/2026 (ver api-argila-auto/CLAUDE.md, "Fotos de checklist
+        // de ENTRADA obrigatórias") — sem ele, cairia sempre na mensagem
+        // de estoque, mesmo quando o problema real é foto faltando.
+        if (error.response.data?.code === 'MISSING_CHECKLIST_PHOTOS') {
+          const missingCategories = (error.response.data?.details
+            ?.missing_categories ?? []) as IChecklistPhotoCategory[];
+          const labels = missingCategories
+            .map((category) => CHECKLIST_PHOTO_CATEGORY_LABEL[category])
+            .join(', ');
+          toast.error(
+            `Faltam fotos de entrada (${labels}) — registre na aba "Fotos" antes de adicionar o 1º item.`
+          );
+          return;
+        }
+
         toast.error('Estoque insuficiente pra essa peça.');
         return;
       }
