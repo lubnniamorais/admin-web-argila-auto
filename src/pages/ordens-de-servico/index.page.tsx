@@ -1721,10 +1721,12 @@ export default function OrdensDeServicoPage() {
                     <button
                       type='button'
                       onClick={() => setIsAddItemFormOpen(true)}
-                      className='inline-flex items-center gap-1 text-[12.5px] font-semibold text-clay hover:underline'
+                      className={buttonClassName('primary', '!w-auto px-5')}
                     >
-                      <Plus size={13} />
-                      Adicionar item
+                      <span className='inline-flex items-center gap-2'>
+                        <Plus size={16} />
+                        Adicionar item
+                      </span>
                     </button>
                   )}
                 </div>
@@ -1833,11 +1835,7 @@ export default function OrdensDeServicoPage() {
                     />
 
                     <div className='mt-4 flex items-center gap-3'>
-                      <Button
-                        type='submit'
-                        variant='ghost'
-                        disabled={isAddingItem}
-                      >
+                      <Button type='submit' disabled={isAddingItem}>
                         {isAddingItem ? 'Adicionando...' : 'Adicionar item'}
                       </Button>
                       <button
@@ -1948,11 +1946,7 @@ export default function OrdensDeServicoPage() {
                     </div>
 
                     <div className='mt-4'>
-                      <Button
-                        type='submit'
-                        variant='ghost'
-                        disabled={isUploadingPhoto}
-                      >
+                      <Button type='submit' disabled={isUploadingPhoto}>
                         {isUploadingPhoto ? 'Enviando...' : 'Registrar foto'}
                       </Button>
                     </div>
