@@ -78,6 +78,12 @@ interface IPublicTrackingServiceOrder {
   workshop: {
     name: string;
   };
+  // Novo em 06/12/2026 (decisão confirmada com o usuário) — a página
+  // pública só mostrava veículo/quilometragem, sem dizer de qual cliente
+  // era a OS; quem abre o link pode não ser a mesma pessoa que recebeu.
+  customer: {
+    name: string;
+  };
   items: IPublicTrackingItem[];
 }
 
@@ -246,6 +252,7 @@ export default function PublicTrackingPage() {
             </span>
           )}
         </div>
+        <p className='mt-1 text-text-muted'>{order.customer.name}</p>
         <p className='mt-2 text-text-muted'>{order.customer_complaint}</p>
         {order.diagnosis && (
           <p className='mt-2'>
