@@ -287,6 +287,21 @@ export default function OrdensDeServicoPage() {
       },
       onError: (error) => {
         if (axios.isAxiosError(error) && error.response?.status === 400) {
+          // `code` distingue o motivo de 400 desde 08/12/2026 (ver
+          // CLAUDE.md da API, bloqueio de COMPLETED com saldo devedor) —
+          // sem ele, cairia na mensagem genérica mesmo quando o problema
+          // real é o veículo não poder ser liberado sem pagamento
+          // completo. Mensagem própria com o valor exato que falta
+          // receber, em vez da mensagem crua da API.
+          if (error.response.data?.code === 'INSUFFICIENT_PAYMENT') {
+            const remainingBalance = (error.response.data?.details
+              ?.remaining_balance ?? 0) as number;
+            toast.error(
+              `Não é possível concluir a OS — ainda falta receber ${formatCurrencyBRL(remainingBalance)}. Confira em Pagamentos.`
+            );
+            return;
+          }
+
           toast.error(
             'Essa transição de status não é permitida (ex.: orçamento sem item ainda).'
           );

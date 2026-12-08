@@ -111,9 +111,25 @@ function OrderBalanceCell({ order }: { order: IServiceOrder }) {
     return <span className='text-text-muted'>...</span>;
   }
 
+  // Só pagamento CONFIRMADO (status PAID) conta como "já pago" — desde
+  // 08/12/2026 (ver CLAUDE.md, bloqueio de COMPLETED com saldo devedor).
+  // Antes contava qualquer pagamento != CANCELED, incluindo PENDING (ex.:
+  // Pix ainda não confirmado), o que fazia o saldo cair pra zero na tela
+  // mesmo sem nenhum dinheiro recebido de verdade.
+  //
+  // Number(payment.amount) — bug real encontrado testando esta mudança:
+  // a API devolve `amount` como STRING (Decimal do Prisma serializado,
+  // ex. "598"), mas o tipo `IServiceOrderPayment.amount: number` promete
+  // um number (mentira de tipo, nunca convertido no hook). Com 2+
+  // pagamentos, `sum + payment.amount` fazia CONCATENAÇÃO de string (o
+  // operador `+` concatena quando qualquer operando é string) em vez de
+  // soma — ex. 0 + "598" + "2" = "05982", não 600. `order.total_amount -
+  // paidAmount` então subtraía um número gigante errado (saldo exibido:
+  // "-R$ 5.382,00" num caso real de 2 pagamentos de R$598+R$2 numa OS de
+  // R$600). `Number(...)` força a conversão numérica de verdade.
   const paidAmount = payments
-    .filter((payment) => payment.status !== 'CANCELED')
-    .reduce((sum, payment) => sum + payment.amount, 0);
+    .filter((payment) => payment.status === 'PAID')
+    .reduce((sum, payment) => sum + Number(payment.amount), 0);
   const remainingBalance = order.total_amount - paidAmount;
 
   return (
@@ -182,14 +198,19 @@ export default function PagamentosPage() {
   const { data: payments } = useServiceOrderPayments(selectedOrder?.id);
 
   // Saldo devedor calculado no front a partir do total da OS (itens) e
-  // da soma dos pagamentos NÃO-cancelados — a API não devolve esse
+  // da soma dos pagamentos CONFIRMADOS (PAID) — a API não devolve esse
   // cálculo pronto (ver GET .../payments no openapi.yaml, "sem cálculo
   // de saldo devedor na resposta"). Usado tanto pro resumo quanto pra
   // montar a mensagem de erro de "valor maior que o saldo devedor" sem
-  // mostrar a mensagem crua da API (ver CLAUDE.md).
+  // mostrar a mensagem crua da API (ver CLAUDE.md). PAID-only desde
+  // 08/12/2026 (ver CLAUDE.md, OrderBalanceCell acima) — antes contava
+  // qualquer pagamento != CANCELED, incluindo PENDING. `Number(...)`
+  // pelo mesmo motivo do OrderBalanceCell acima (bug real de
+  // concatenação de string com 2+ pagamentos, `amount` vem como string
+  // da API).
   const paidAmount = (payments ?? [])
-    .filter((payment) => payment.status !== 'CANCELED')
-    .reduce((sum, payment) => sum + payment.amount, 0);
+    .filter((payment) => payment.status === 'PAID')
+    .reduce((sum, payment) => sum + Number(payment.amount), 0);
   const remainingBalance = selectedOrder
     ? selectedOrder.total_amount - paidAmount
     : 0;
@@ -198,6 +219,7 @@ export default function PagamentosPage() {
     control: paymentControl,
     handleSubmit: handleRegisterPaymentSubmit,
     reset: resetPaymentForm,
+    setValue: setPaymentValue,
   } = useForm<IRegisterPaymentFormData>({
     resolver: zodResolver(registerPaymentSchema),
     defaultValues: {
@@ -208,6 +230,21 @@ export default function PagamentosPage() {
       paymentMethod: '' as unknown as IRegisterPaymentFormData['paymentMethod'],
     },
   });
+
+  // O valor tem que bater o saldo devedor EXATO desde 08/12/2026 (ver
+  // CLAUDE.md) — em vez de deixar a pessoa digitar e arriscar errar, o
+  // campo já nasce preenchido com o saldo certo e fica `disabled` (ver
+  // JSX, prop `disabled` no InputFormControl). Reage a qualquer mudança
+  // no saldo (ex.: confirmar outro pagamento) pra nunca ficar com um
+  // valor desatualizado.
+  useEffect(() => {
+    if (selectedOrder && payments) {
+      setPaymentValue(
+        'amount',
+        remainingBalance > 0 ? remainingBalance : ('' as unknown as number)
+      );
+    }
+  }, [selectedOrder?.id, remainingBalance, payments, setPaymentValue]);
 
   const {
     mutateAsync: registerPaymentMutate,
@@ -233,13 +270,15 @@ export default function PagamentosPage() {
       toast.success('Pagamento registrado.');
     },
     onError: (error) => {
-      // O único 400 alcançável por aqui é o de saldo devedor — o de "OS
-      // cancelada" nunca acontece, porque o formulário já some nesse
-      // caso (ver JSX abaixo). Mensagem própria com o valor certo em
-      // vez da mensagem crua da API (ver CLAUDE.md).
+      // O 400 alcançável por aqui seria o de valor não bater o saldo —
+      // na prática não deveria mais acontecer (o campo é `disabled`,
+      // sempre preenchido com `remainingBalance` de verdade, ver
+      // useEffect acima) ou "OS já paga"/"OS cancelada" (o formulário já
+      // some nesses casos, ver JSX abaixo) — mas mantém uma mensagem
+      // própria em PT-BR por segurança, nunca a mensagem crua da API.
       if (axios.isAxiosError(error) && error.response?.status === 400) {
         toast.error(
-          `O valor informado é maior que o saldo devedor (${formatCurrencyBRL(remainingBalance)}).`
+          `Não foi possível registrar o pagamento — confira o saldo devedor (${formatCurrencyBRL(remainingBalance)}) e tente de novo.`
         );
         return;
       }
@@ -277,15 +316,28 @@ export default function PagamentosPage() {
         throw new Error('Nenhuma OS selecionada.');
       }
 
-      await api.post(
+      const response = await api.post(
         `/service-orders/${selectedOrder.id}/payments/${payment.id}/confirm`
       );
+
+      // Só presente (true) quando este pagamento zerou o saldo devedor
+      // com a OS já em "Pronto para retirada" — a própria API já moveu
+      // ela pra "Concluído" sozinha (ver CLAUDE.md, 08/12/2026).
+      return { autoCompleted: response.data.auto_completed as boolean };
     },
-    onSuccess: () => {
+    onSuccess: ({ autoCompleted }) => {
       queryClient.invalidateQueries({
         queryKey: ['service-order-payments', selectedOrder?.id],
       });
       queryClient.invalidateQueries({ queryKey: ['service-orders'] });
+
+      if (autoCompleted) {
+        toast.success(
+          `Pagamento confirmado — OS movida pra "${ORDER_STATUS_LABEL.COMPLETED}" automaticamente.`
+        );
+        return;
+      }
+
       toast.success('Pagamento confirmado.');
     },
     onError: () => {
@@ -557,14 +609,24 @@ export default function PagamentosPage() {
                     ? 'OS cancelada — não é possível registrar novos pagamentos.'
                     : `Só é possível registrar pagamento a partir de "${ORDER_STATUS_LABEL.IN_PROGRESS}" — essa OS está em "${ORDER_STATUS_LABEL[selectedOrder.status]}".`}
                 </p>
+              ) : remainingBalance <= 0 ? (
+                // Saldo zerado — a API bloquearia com "OS já paga em
+                // full" (ver CLAUDE.md, 08/12/2026). Nem mostra o
+                // formulário nesse caso, mesmo padrão de "OS cancelada"
+                // acima.
+                <p className='mt-3 text-[12px] text-good'>
+                  OS paga em full — nenhum saldo devedor.
+                </p>
               ) : (
                 <form
                   onSubmit={handleRegisterPaymentSubmit(handleRegisterPayment)}
                   noValidate
                   className='mt-3 rounded-[9px] border border-border bg-surface-2 p-3'
                 >
-                  {/* min={0} — preço/valor nunca é negativo: trava a
-                      setinha do campo number pra não descer de zero. */}
+                  {/* `disabled` desde 08/12/2026 — o valor tem que bater
+                      o saldo devedor EXATO (sem parcelamento manual, ver
+                      CLAUDE.md), então o campo só mostra o valor certo
+                      (preenchido pelo useEffect acima), nunca editável. */}
                   <InputFormControl
                     control={paymentControl}
                     name='amount'
@@ -572,6 +634,7 @@ export default function PagamentosPage() {
                     type='number'
                     min={0}
                     placeholder='0,00'
+                    disabled
                   />
 
                   <SelectPickerFormControl
@@ -583,14 +646,10 @@ export default function PagamentosPage() {
                   />
 
                   <div className='mt-4'>
-                    <Button
-                      type='submit'
-                      variant='ghost'
-                      disabled={isRegisteringPayment}
-                    >
+                    <Button type='submit' disabled={isRegisteringPayment}>
                       {isRegisteringPayment
                         ? 'Registrando...'
-                        : 'Registrar pagamento'}
+                        : `Registrar pagamento de ${formatCurrencyBRL(remainingBalance)}`}
                     </Button>
                   </div>
                 </form>
