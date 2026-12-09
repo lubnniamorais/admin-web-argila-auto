@@ -32,13 +32,6 @@ const optionalEmail = zod
   .union([zod.literal(''), zod.string().trim().email('E-mail inválido')])
   .optional();
 
-const optionalUf = zod
-  .union([
-    zod.literal(''),
-    zod.string().trim().length(2, 'UF deve ter 2 letras'),
-  ])
-  .optional();
-
 const workshopFormSchema = zod.object({
   name: zod.string().trim().min(1, 'Informe o nome da oficina'),
   // Só entra no formulário/payload quando a oficina ainda não tem CNPJ —
@@ -51,15 +44,20 @@ const workshopFormSchema = zod.object({
       message: 'CNPJ inválido',
     })
     .optional(),
-  phone: zod.string().trim().optional(),
+  // Telefone e endereço (exceto complemento) obrigatórios desde
+  // 2026-12-09 (decisão confirmada com o usuário, ver CLAUDE.md) — a API
+  // já exige isso em PUT /workshops, valendo também pra oficinas
+  // cadastradas antes dessa mudança (ao salvar de novo aqui, precisam
+  // preencher). Mesma regra do Signup.
+  phone: zod.string().trim().min(1, 'Informe o telefone'),
   email: optionalEmail,
-  addressStreet: zod.string().trim().optional(),
-  addressNumber: zod.string().trim().optional(),
+  addressStreet: zod.string().trim().min(1, 'Informe a rua'),
+  addressNumber: zod.string().trim().min(1, 'Informe o número'),
   addressComplement: zod.string().trim().optional(),
-  addressNeighborhood: zod.string().trim().optional(),
-  addressCity: zod.string().trim().optional(),
-  addressState: optionalUf,
-  addressZipCode: zod.string().trim().optional(),
+  addressNeighborhood: zod.string().trim().min(1, 'Informe o bairro'),
+  addressCity: zod.string().trim().min(1, 'Informe a cidade'),
+  addressState: zod.string().trim().length(2, 'Informe a UF'),
+  addressZipCode: zod.string().trim().min(1, 'Informe o CEP'),
   logoUrl: zod.string().trim().optional(),
 });
 
@@ -498,7 +496,7 @@ export default function ConfiguracoesPage() {
               <InputFormControl
                 control={control}
                 name='addressComplement'
-                label='Complemento'
+                label='Complemento (opcional)'
                 placeholder='Sala, bloco, etc.'
               />
               <div className='flex gap-3'>
