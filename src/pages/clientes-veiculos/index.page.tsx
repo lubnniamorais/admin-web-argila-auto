@@ -933,11 +933,22 @@ export default function ClientesVeiculosPage() {
         queryClient.invalidateQueries({ queryKey: ['customers'] });
         setVehicleModal(null);
       },
-      onError: () => {
-        toast.error(
-          'Não foi possível salvar o veículo — confira os dados e tente de novo.',
-          { position: 'bottom-center', autoClose: 5000 }
-        );
+      onError: (error) => {
+        // Mesmo padrão já usado pro CNPJ duplicado em Configurações —
+        // nunca mostrar a mensagem crua da API (vem em inglês), sempre
+        // uma em PT-BR própria. O único 400 alcançável aqui no cadastro
+        // é placa já usada por outro veículo desta workshop
+        // (VehicleAlreadyExistsError, ver create-vehicle.controller.ts
+        // na API) — bug real encontrado testando: antes, esse 400 caía
+        // na mensagem genérica, escondendo o motivo de verdade.
+        const message =
+          vehicleModal?.mode === 'create' &&
+          axios.isAxiosError(error) &&
+          error.response?.status === 400
+            ? 'Já existe um veículo com essa placa cadastrado nesta oficina.'
+            : 'Não foi possível salvar o veículo — confira os dados e tente de novo.';
+
+        toast.error(message, { position: 'bottom-center', autoClose: 5000 });
       },
     });
   // END MUTATION SAVE VEHICLE
@@ -1391,6 +1402,7 @@ export default function ClientesVeiculosPage() {
                 name='vehiclePlate'
                 label='Placa'
                 placeholder='ABC1D23'
+                uppercase
               />
             </div>
             <div className='flex-1'>
@@ -1634,6 +1646,7 @@ export default function ClientesVeiculosPage() {
                 // Só editável no cadastro — PUT /vehicles não aceita
                 // mudar a placa (campo âncora, ver schema vehicleFormSchema).
                 disabled={vehicleModal?.mode === 'edit'}
+                uppercase
               />
             </div>
             <div className='flex-1'>
