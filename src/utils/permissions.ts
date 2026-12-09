@@ -11,7 +11,10 @@ import { IUser, useAuth } from '@/hooks/auth';
 //                        POST /parts/:id/stock-movements
 //  - canViewFinancials:  GET /service-orders/summary,
 //                        GET /service-order-payments/monthly-report,
-//                        GET /service-order-payments/report
+//                        GET /service-order-payments/report,
+//                        GET /service-orders/report (seção Relatórios,
+//                        desde 08/12/2026 — controla também a
+//                        visibilidade do item "Relatórios" no Menubar)
 //  - canEditWorkshop:    PUT /workshops, upgrade-to-pro,
 //                        subscribe-to-basic, cancel-subscription
 //  - canCreateServiceOrder: POST /service-orders

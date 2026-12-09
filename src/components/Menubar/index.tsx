@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import {
+  ChartBar,
   ClipboardText,
   Gauge,
   GearSix,
@@ -43,6 +44,12 @@ const NAV_GROUPS: NavGroup[] = [
       // ações (registrar/confirmar/cancelar) dentro da tela, não o item
       // do menu (ver src/pages/pagamentos/index.page.tsx).
       { label: 'Pagamentos', href: '/pagamentos', icon: Receipt },
+      // Nova em 08/12/2026 — reúne os 3 relatórios em PDF do admin
+      // (financeiro, que saiu de Configurações; OS por período/status;
+      // histórico de veículo) numa seção própria com abas, mesmo padrão
+      // do admin-web-amip (ver CLAUDE.md). `canViewFinancials` porque os
+      // 3 relatórios são a mesma restrição que o financeiro já tinha.
+      { label: 'Relatórios', href: '/relatorios', icon: ChartBar },
     ],
   },
   {
@@ -106,11 +113,12 @@ export function Menubar() {
     usePermissions();
 
   // "Configurações" não tem nada pra um MECHANIC ver (dados da oficina e
-  // plano/assinatura são ADMIN only, relatório financeiro é
-  // ADMIN/RECEPTIONIST only — ver src/utils/permissions.ts) — some da
-  // navegação pra esse papel, em vez de levar pra uma página vazia.
-  // "Equipe" é ADMIN only (canManageTeam) — gestão de equipe é mais
-  // sensível que o resto de Conta.
+  // plano/assinatura são ADMIN only — o relatório financeiro saiu daqui
+  // em 08/12/2026, virou /relatorios) — some da navegação pra esse
+  // papel, em vez de levar pra uma página vazia. "Equipe" é ADMIN only
+  // (canManageTeam) — gestão de equipe é mais sensível que o resto de
+  // Conta. "Relatórios" é ADMIN/RECEPTIONIST (canViewFinancials, mesma
+  // restrição que os 3 relatórios já tinham individualmente).
   const navGroups = NAV_GROUPS.map((group) => ({
     ...group,
     items: group.items.filter((item) => {
@@ -119,7 +127,11 @@ export function Menubar() {
       }
 
       if (item.href === '/configuracoes') {
-        return canEditWorkshop || canViewFinancials;
+        return canEditWorkshop;
+      }
+
+      if (item.href === '/relatorios') {
+        return canViewFinancials;
       }
 
       return true;

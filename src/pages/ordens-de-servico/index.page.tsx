@@ -3,9 +3,12 @@ import * as RadixTabs from '@radix-ui/react-tabs';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
 import Head from 'next/head';
+import pdfMake from 'pdfmake/build/pdfmake';
+import { Content, TableCell } from 'pdfmake/interfaces';
 import {
   ArrowsClockwise,
   Copy,
+  FileText,
   MagnifyingGlass,
   Plus,
   Sparkle,
@@ -44,6 +47,9 @@ import {
 import { IService, useServices } from '@/hooks/services';
 import { useWorkshop } from '@/hooks/workshop';
 import { api } from '@/lib/apiClient';
+import { docDefinitions } from '@/report/docDefinitions';
+import { headerReport } from '@/report/header';
+import { stylesTable } from '@/report/stylesTable';
 import {
   CHECKLIST_PHASE_LABEL,
   CHECKLIST_PHOTO_CATEGORY_LABEL,
@@ -61,6 +67,7 @@ import {
   ORDER_STATUS_BADGE_CLASSNAME,
   ORDER_STATUS_LABEL,
 } from '@/utils/orderStatus';
+import { IPaymentMethod, PAYMENT_METHOD_LABEL } from '@/utils/paymentMethod';
 import { usePermissions } from '@/utils/permissions';
 import { buildPublicTrackingUrl } from '@/utils/publicTrackingLink';
 import {
@@ -116,6 +123,493 @@ async function handleCopyTrackingLink(order: IServiceOrder) {
     buildPublicTrackingUrl(order.public_tracking_token)
   );
   toast.success('Link de acompanhamento copiado.');
+}
+
+// ============ COMPROVANTE DE SERVIÇO (GET /service-orders/{id}/report-data) ============
+// Novo em 08/12/2026 (ver CLAUDE.md) — decisão confirmada com o usuário:
+// NÃO é nota fiscal (a oficina ainda não emite NFS-e de verdade, ver
+// "Nota fiscal" no CLAUDE.md da API) — é um documento interno,
+// "Comprovante de Serviço", com a descrição do que foi feito/trocado no
+// veículo, pra entregar ao cliente até a nota fiscal de verdade existir.
+// Layout inspirado numa NFS-e real que o usuário mandou como referência
+// (blocos com título e borda — Oficina/Cliente/Veículo/itens — igual
+// Prestador/Tomador/Discriminação dos Serviços de uma NFS-e), mas SEM
+// nenhum elemento de documento fiscal oficial em si (sem ISS/PIS/COFINS,
+// sem número de RPS, sem brasão de prefeitura, sem código de
+// verificação, sem o nome "Nota Fiscal"/"NFS-e" em lugar nenhum) — só o
+// MODELO visual (caixas com título e borda) é o mesmo, o conteúdo
+// continua claramente não-fiscal. Reaproveita
+// `GET /service-orders/{id}/report-data`, endpoint que já existia na API
+// sem nenhuma tela consumindo (itens com nome resolvido, cliente/
+// veículo/oficina por extenso, pagamentos — tudo numa chamada só).
+interface IServiceOrderReportDataItem {
+  id: string;
+  type: 'PART' | 'SERVICE';
+  name: string;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+}
+
+interface IServiceOrderReportDataPayment {
+  id: string;
+  amount: number;
+  payment_method: IPaymentMethod;
+  status: 'PENDING' | 'PARTIALLY_PAID' | 'PAID' | 'CANCELED';
+}
+
+interface IReceiptAddress {
+  street: string | null;
+  number: string | null;
+  neighborhood: string | null;
+  city: string | null;
+  state: string | null;
+  zip_code: string | null;
+}
+
+interface IServiceOrderReportData {
+  order_code: string;
+  current_mileage: number;
+  total_amount: number;
+  items: IServiceOrderReportDataItem[];
+  customer: {
+    name: string;
+    document: string | null;
+    email: string | null;
+    phone: string | null;
+    address: IReceiptAddress;
+  };
+  vehicle: {
+    plate: string | null;
+    brand: string;
+    model: string;
+    year: number | null;
+  };
+  workshop: {
+    name: string;
+    cnpj: string | null;
+    phone: string | null;
+    logo_url: string | null;
+    address: IReceiptAddress;
+  };
+  payments: IServiceOrderReportDataPayment[];
+}
+
+// Junta rua/número/bairro/cidade/UF/CEP numa linha só (ex.: "Av. Agamenon
+// Magalhães, Nº 1395 — Caruaru/PE — CEP 55014-000"), pulando o que
+// estiver vazio — tanto Workshop quanto Customer têm esse mesmo formato
+// de endereço estruturado, todo opcional. `null` quando NADA está
+// preenchido, pra quem usa decidir se mostra a linha "Endereço" ou não
+// (mesmo padrão de "só mostra CNPJ/telefone se existir").
+function formatReceiptAddress(address: IReceiptAddress): string | null {
+  const streetLine = [
+    address.street,
+    address.number ? `Nº ${address.number}` : null,
+    address.neighborhood,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const cityLine = [address.city, address.state].filter(Boolean).join('/');
+  const zipLine = address.zip_code ? `CEP ${address.zip_code}` : null;
+
+  const line = [streetLine, cityLine, zipLine].filter(Boolean).join(' — ');
+
+  return line || null;
+}
+
+// Logo da PRÓPRIA oficina (Workshop.logo_url, quando cadastrada em
+// Configurações) — diferente da logo ArgilaAuto no cabeçalho do
+// documento (essa vem de NEXT_PUBLIC_REPORT_IMAGE_BASE64, ver
+// headerReport). pdfmake só aceita imagem como data URL/base64, nunca
+// uma URL remota direta — por isso baixa e converte aqui antes de montar
+// o PDF. `null` em qualquer falha (URL quebrada, CORS, sem logo
+// cadastrada) — o comprovante é gerado normalmente sem a logo nesse caso,
+// nunca bloqueia a geração por causa disso.
+async function fetchImageAsDataUrl(url: string): Promise<string | null> {
+  try {
+    const response = await fetch(url);
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const blob = await response.blob();
+
+    return await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result as string);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+// Mesma fonte usada pelo admin-web-amip pro pdfmake — ver
+// /relatorios/financeiro pro mesmo comentário completo.
+const RECEIPT_PDF_FONTS = {
+  Roboto: {
+    normal:
+      'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.1.66/fonts/Roboto/Roboto-Regular.ttf',
+    bold: 'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.1.66/fonts/Roboto/Roboto-Medium.ttf',
+    italics:
+      'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.1.66/fonts/Roboto/Roboto-Italic.ttf',
+    bolditalics:
+      'https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.1.66/fonts/Roboto/Roboto-MediumItalic.ttf',
+  },
+};
+
+// Mesma borda fina (--border-strong) em toda caixa do comprovante —
+// diferente do `table.ts` genérico dos outros relatórios (bordas
+// brancas/invisíveis, só linhas de separação sutis), aqui a borda
+// aparece de propósito, pro documento ficar organizado em caixas
+// distintas, igual a referência de NFS-e.
+const RECEIPT_BOX_LAYOUT = {
+  hLineWidth: () => 0.75,
+  vLineWidth: () => 0.75,
+  hLineColor: () => '#D2C1B0',
+  vLineColor: () => '#D2C1B0',
+};
+
+// Linha label/valor — conteúdo DENTRO de uma receiptBoxedSection (sem
+// borda própria, só texto em colunas).
+function receiptInfoRow(label: string, value: string): Content {
+  return {
+    columns: [
+      {
+        text: label,
+        bold: true,
+        fontSize: 9.5,
+        color: '#6B5C50',
+        width: 110,
+      },
+      { text: value || '—', fontSize: 9.5, color: '#2B2420' },
+    ],
+    margin: [0, 1.5, 0, 1.5],
+  };
+}
+
+// Caixa com título (faixa clara) + conteúdo, borda inteira ao redor —
+// mesmo "bloco" visual da NFS-e de referência (Prestador/Tomador de
+// Serviços), um por seção (Oficina/Cliente/Veículo).
+function receiptBoxedSection(title: string, rows: Content[]): Content {
+  return {
+    table: {
+      widths: ['*'],
+      body: [
+        [
+          {
+            text: title.toUpperCase(),
+            bold: true,
+            fontSize: 10,
+            color: '#2B2420',
+            fillColor: '#F3DDCC',
+            alignment: 'center',
+            margin: [6, 4, 6, 4],
+          },
+        ],
+        [{ stack: rows, margin: [8, 6, 8, 6] }],
+      ],
+    },
+    layout: RECEIPT_BOX_LAYOUT,
+    margin: [0, 0, 0, 10],
+  };
+}
+
+// Caixa com borda reservando o espaço da logo quando a oficina ainda não
+// tem uma cadastrada (Workshop.logo_url) — decisão confirmada com o
+// usuário em 08/12/2026: o espaço aparece SEMPRE, preenchido ou não,
+// igual a referência de NFS-e (que também reserva essa área mesmo numa
+// nota sem logo de verdade).
+const RECEIPT_LOGO_PLACEHOLDER: Content = {
+  table: {
+    widths: [56],
+    body: [
+      [
+        {
+          text: 'LOGO',
+          fontSize: 7,
+          bold: true,
+          color: '#D2C1B0',
+          alignment: 'center',
+          margin: [0, 22, 0, 22],
+        },
+      ],
+    ],
+  },
+  layout: RECEIPT_BOX_LAYOUT,
+};
+
+// Caixa do "Prestador de Serviços" (oficina) — mesmo papel de
+// receiptBoxedSection, mas com uma coluna extra à esquerda pra logo da
+// PRÓPRIA oficina — igual o espaço reservado pra logo do prestador na
+// NFS-e de referência. Esse espaço aparece sempre (imagem de verdade
+// quando a oficina já cadastrou uma, ou RECEIPT_LOGO_PLACEHOLDER
+// enquanto não cadastra).
+function receiptProviderSection(
+  rows: Content[],
+  logoDataUrl: string | null
+): Content {
+  const logoCell: Content = logoDataUrl
+    ? { image: logoDataUrl, width: 56, fit: [56, 56] }
+    : RECEIPT_LOGO_PLACEHOLDER;
+
+  const body: Content = {
+    columns: [logoCell, { stack: rows, width: '*', marginLeft: 10 }],
+  };
+
+  return {
+    table: {
+      widths: ['*'],
+      body: [
+        [
+          {
+            text: 'PRESTADOR DE SERVIÇOS',
+            bold: true,
+            fontSize: 10,
+            color: '#2B2420',
+            fillColor: '#F3DDCC',
+            alignment: 'center',
+            margin: [6, 4, 6, 4],
+          },
+        ],
+        [{ ...body, margin: [8, 6, 8, 6] }],
+      ],
+    },
+    layout: RECEIPT_BOX_LAYOUT,
+    margin: [0, 0, 0, 10],
+  };
+}
+
+// Caixa de itens — mesmo modelo da "Discriminação dos Serviços" da
+// NFS-e de referência: uma faixa de título ocupando as 4 colunas, o
+// cabeçalho das colunas logo abaixo, depois uma linha por item — tudo
+// dentro da MESMA tabela com borda (não uma caixa + uma tabela
+// separadas), igual ao original.
+function receiptItemsBox(items: IServiceOrderReportDataItem[]): Content {
+  const titleRow: TableCell[] = [
+    {
+      text: 'DISCRIMINAÇÃO DOS SERVIÇOS',
+      colSpan: 4,
+      bold: true,
+      fontSize: 10,
+      color: '#2B2420',
+      fillColor: '#F3DDCC',
+      alignment: 'center',
+      margin: [6, 4, 6, 4],
+    },
+    {},
+    {},
+    {},
+  ];
+
+  const columnHeaderRow: TableCell[] = [
+    'Item',
+    'Qtd.',
+    'Valor unit.',
+    'Valor total',
+  ].map((text) => ({
+    text,
+    bold: true,
+    fontSize: 9.5,
+    color: '#FFFFFF',
+    fillColor: '#8A431F',
+    margin: [4, 4, 4, 4],
+  }));
+
+  const itemRows: TableCell[][] = items.map((item) => [
+    { text: item.name, fontSize: 9.5, margin: [4, 3, 4, 3] },
+    {
+      text: String(item.quantity),
+      fontSize: 9.5,
+      alignment: 'center' as const,
+      margin: [4, 3, 4, 3],
+    },
+    {
+      text: formatCurrencyBRL(Number(item.unit_price)),
+      fontSize: 9.5,
+      alignment: 'right' as const,
+      margin: [4, 3, 4, 3],
+    },
+    {
+      text: formatCurrencyBRL(Number(item.subtotal)),
+      fontSize: 9.5,
+      alignment: 'right' as const,
+      margin: [4, 3, 4, 3],
+    },
+  ]);
+
+  return {
+    table: {
+      widths: ['46%', '12%', '21%', '21%'],
+      body: [titleRow, columnHeaderRow, ...itemRows],
+    },
+    layout: RECEIPT_BOX_LAYOUT,
+    margin: [0, 0, 0, 10],
+  };
+}
+
+// Faixa de valor total — mesmo papel de "VALOR TOTAL DA NOTA = R$ X" na
+// NFS-e de referência (centralizada, em destaque), com a forma de
+// pagamento logo abaixo, dentro da mesma caixa.
+function receiptTotalBox(totalLabel: string, paymentLabel: string): Content {
+  return {
+    table: {
+      widths: ['*'],
+      body: [
+        [
+          {
+            text: totalLabel,
+            bold: true,
+            fontSize: 12.5,
+            alignment: 'center',
+            fillColor: '#F2ECE5',
+            color: '#2B2420',
+            margin: [6, 6, 6, 2],
+          },
+        ],
+        [
+          {
+            text: paymentLabel,
+            fontSize: 9.5,
+            alignment: 'center',
+            color: '#6B5C50',
+            fillColor: '#F2ECE5',
+            margin: [6, 0, 6, 6],
+          },
+        ],
+      ],
+    },
+    layout: RECEIPT_BOX_LAYOUT,
+    margin: [0, 0, 0, 14],
+  };
+}
+
+async function handleGenerateServiceReceipt(
+  order: IServiceOrder,
+  printWindow: Window | null
+) {
+  try {
+    const response = await api.get(`/service-orders/${order.id}/report-data`);
+    const data = response.data.service_order as IServiceOrderReportData;
+
+    pdfMake.fonts = RECEIPT_PDF_FONTS;
+
+    const header = headerReport(
+      `COMPROVANTE DE SERVIÇO — ${data.order_code}`,
+      data.workshop.name
+    );
+
+    // Só os métodos de pagamento já CONFIRMADOS (PAID) aparecem — um
+    // pagamento PENDING não é "forma de pagamento" ainda de verdade (ver
+    // mesmo critério PAID-only usado em Pagamentos, 08/12/2026).
+    const paidMethods = Array.from(
+      new Set(
+        data.payments
+          .filter((payment) => payment.status === 'PAID')
+          .map((payment) => PAYMENT_METHOD_LABEL[payment.payment_method])
+      )
+    );
+
+    // Logo da PRÓPRIA oficina (opcional) — ver fetchImageAsDataUrl acima.
+    // Nunca bloqueia a geração: `null` em qualquer falha, o comprovante
+    // sai sem a logo nesse caso.
+    const workshopLogoDataUrl = data.workshop.logo_url
+      ? await fetchImageAsDataUrl(data.workshop.logo_url)
+      : null;
+
+    const workshopAddressLine = formatReceiptAddress(data.workshop.address);
+    const customerAddressLine = formatReceiptAddress(data.customer.address);
+
+    const doc = docDefinitions({
+      header,
+      details: [
+        receiptProviderSection(
+          [
+            receiptInfoRow('Nome', data.workshop.name),
+            ...(data.workshop.cnpj
+              ? [receiptInfoRow('CNPJ', data.workshop.cnpj)]
+              : []),
+            // Endereço sempre aparece (mesmo "—" vazio), igual a
+            // referência de NFS-e — decisão confirmada com o usuário em
+            // 08/12/2026, revertendo o "só mostra se preenchido" que as
+            // outras linhas (CNPJ/telefone) ainda seguem.
+            receiptInfoRow('Endereço', workshopAddressLine ?? ''),
+            ...(data.workshop.phone
+              ? [receiptInfoRow('Telefone', data.workshop.phone)]
+              : []),
+          ],
+          workshopLogoDataUrl
+        ),
+
+        // Dados do veículo JUNTO do cliente, na mesma caixa "Tomador de
+        // Serviços" — decisão confirmada com o usuário em 08/12/2026
+        // (antes era uma caixa "Veículo" à parte).
+        receiptBoxedSection('Tomador de Serviços', [
+          receiptInfoRow('Nome', data.customer.name),
+          ...(data.customer.document
+            ? [receiptInfoRow('CPF/CNPJ', data.customer.document)]
+            : []),
+          receiptInfoRow('Endereço', customerAddressLine ?? ''),
+          ...(data.customer.phone
+            ? [receiptInfoRow('Telefone', data.customer.phone)]
+            : []),
+          ...(data.customer.email
+            ? [receiptInfoRow('E-mail', data.customer.email)]
+            : []),
+          receiptInfoRow(
+            'Veículo',
+            `${data.vehicle.brand} ${data.vehicle.model}${
+              data.vehicle.year ? ` ${data.vehicle.year}` : ''
+            }`
+          ),
+          receiptInfoRow('Placa', data.vehicle.plate ?? '—'),
+          receiptInfoRow(
+            'Quilometragem',
+            `${data.current_mileage.toLocaleString('pt-BR')} km`
+          ),
+        ]),
+
+        receiptItemsBox(data.items),
+
+        receiptTotalBox(
+          `VALOR TOTAL: ${formatCurrencyBRL(Number(data.total_amount))}`,
+          `Forma de pagamento: ${
+            paidMethods.length > 0
+              ? paidMethods.join(', ')
+              : 'Ainda não confirmado'
+          }`
+        ),
+
+        // Deixa explícito que NÃO é documento fiscal — ver comentário
+        // grande acima deste bloco.
+        {
+          text: 'Este documento é um comprovante interno de serviço prestado — não substitui nota fiscal.',
+          italics: true,
+          fontSize: 9,
+          color: '#6B5C50',
+          alignment: 'center',
+        },
+      ],
+      styles: stylesTable,
+      haveFooter: true,
+    });
+
+    pdfMake.createPdf(doc).getBlob((blob) => {
+      const url = URL.createObjectURL(blob);
+
+      if (printWindow) {
+        printWindow.location.href = url;
+      } else {
+        window.open(url, '_blank');
+      }
+    });
+  } catch {
+    printWindow?.close();
+
+    toast.error('Não foi possível gerar o comprovante.');
+  }
 }
 
 // Quilometragem 0 só faz sentido pra um veículo 0km (ano atual ou o
@@ -531,6 +1025,9 @@ export default function OrdensDeServicoPage() {
   function closeDetailsModal() {
     setSelectedOrderId(null);
   }
+
+  // FUNCTIONS (comprovante de serviço — ver aba "Dados", mais abaixo)
+  const [isGeneratingReceipt, setIsGeneratingReceipt] = useState(false);
 
   // FUNCTIONS (link público de acompanhamento — ver aba "Dados", mais
   // abaixo, e src/pages/acompanhar/[token]/index.page.tsx)
@@ -1616,6 +2113,45 @@ export default function OrdensDeServicoPage() {
                       <Copy size={14} />
                     </button>
                   </div>
+                </div>
+
+                {/* Comprovante de Serviço — NÃO é nota fiscal (ver
+                    comentário grande em handleGenerateServiceReceipt,
+                    acima neste arquivo). Disponível em qualquer status —
+                    até uma OS em orçamento pode gerar um comprovante do
+                    que já foi adicionado até agora. */}
+                <div className='rounded-[9px] border border-border bg-surface-2 p-3'>
+                  <div className='flex items-center justify-between gap-2'>
+                    <span className='text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                      Comprovante de serviço
+                    </span>
+                  </div>
+                  <p className='mt-1 text-[12px] text-text-muted'>
+                    Documento interno com os itens realizados — não é nota
+                    fiscal.
+                  </p>
+                  <button
+                    type='button'
+                    disabled={isGeneratingReceipt}
+                    onClick={async () => {
+                      // Precisa ser a primeira coisa no handler, ainda de
+                      // forma síncrona, pro navegador contar como parte
+                      // do gesto de clique — mesmo padrão dos relatórios
+                      // em PDF (ver /relatorios).
+                      const printWindow = window.open('', '_blank');
+
+                      setIsGeneratingReceipt(true);
+                      await handleGenerateServiceReceipt(
+                        selectedOrder,
+                        printWindow
+                      );
+                      setIsGeneratingReceipt(false);
+                    }}
+                    className='mt-2 flex items-center gap-1.5 text-[11.5px] font-bold text-clay-deep transition-colors hover:text-clay disabled:cursor-not-allowed disabled:opacity-60'
+                  >
+                    <FileText size={14} />
+                    {isGeneratingReceipt ? 'Gerando...' : 'Gerar comprovante'}
+                  </button>
                 </div>
 
                 {isPro && (

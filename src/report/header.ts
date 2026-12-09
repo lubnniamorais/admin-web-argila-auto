@@ -29,8 +29,13 @@ export function headerReport(title: string, workshopName: string): Content[] {
     {
       columns: [
         {
+          // Aumentada de 56 pra 92 (08/12/2026, pedido do usuário) — a
+          // logo ficava pequena demais perto do texto ao lado,
+          // especialmente comparada à referência de NFS-e real que o
+          // usuário mandou (logo da oficina bem maior, proporcional ao
+          // cabeçalho inteiro).
           image: imageSrc,
-          width: 56,
+          width: 92,
         },
         {
           width: '*',
@@ -48,7 +53,7 @@ export function headerReport(title: string, workshopName: string): Content[] {
               style: 'headerDataAndHour',
             },
           ],
-          marginLeft: 12,
+          marginLeft: 16,
         },
       ],
       style: 'headerTitle',
