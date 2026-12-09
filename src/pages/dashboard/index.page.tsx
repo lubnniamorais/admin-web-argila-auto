@@ -7,6 +7,7 @@ import {
   Sparkle,
   TrendUp,
   TrendDown,
+  WhatsappLogo,
 } from 'phosphor-react';
 import { ReactNode, useMemo } from 'react';
 import {
@@ -40,6 +41,7 @@ import {
   ORDER_STATUS_LABEL,
 } from '@/utils/orderStatus';
 import { usePermissions } from '@/utils/permissions';
+import { buildWhatsAppLink } from '@/utils/whatsapp';
 import { withSSRAuth } from '@/utils/withSSRAuth';
 
 function formatCurrencyBRL(value: number): string {
@@ -332,7 +334,13 @@ export default function DashboardPage() {
                             <span className='font-bold'>
                               {vehicle.brand} {vehicle.model}
                               {vehicle.year ? ` ${vehicle.year}` : ''}
+                              {vehicle.plate ? ` — ${vehicle.plate}` : ''}
                             </span>{' '}
+                            {vehicle.customer_name && (
+                              <span className='text-text-muted'>
+                                ({vehicle.customer_name})
+                              </span>
+                            )}{' '}
                             —{' '}
                             {MAINTENANCE_CATEGORY_LABEL[
                               mostUrgent.category as IMaintenanceCategory
@@ -349,6 +357,22 @@ export default function DashboardPage() {
                                     ? ` (${mostUrgent.km_remaining.toLocaleString('pt-BR')} km)`
                                     : ''
                                 }`}
+                            {vehicle.customer_phone && (
+                              <>
+                                {' · '}
+                                <a
+                                  href={buildWhatsAppLink(
+                                    vehicle.customer_phone
+                                  )}
+                                  target='_blank'
+                                  rel='noreferrer'
+                                  className='inline-flex items-center gap-1 text-good hover:underline'
+                                >
+                                  <WhatsappLogo size={14} weight='fill' />
+                                  Chamar no WhatsApp
+                                </a>
+                              </>
+                            )}
                           </li>
                         );
                       })}

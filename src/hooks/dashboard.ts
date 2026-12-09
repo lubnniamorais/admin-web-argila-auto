@@ -109,9 +109,17 @@ export function useRecentServiceOrders(perPage = 5) {
 export interface IPreventiveMaintenanceInsightItem {
   vehicle: {
     id: string;
+    // plate/customer_name/customer_phone adicionados em 2026-12-09 —
+    // decisão confirmada com o usuário: sem isso, uma frota com mais de
+    // um veículo igual (ex. 2 Chevrolet Onix 2025) ficava ambígua neste
+    // painel. `null` só no caso raro de um Customer anonimizado ainda
+    // ter um veículo com histórico de OS.
+    plate: string | null;
     brand: string;
     model: string;
     year: number | null;
+    customer_name: string | null;
+    customer_phone: string | null;
   };
   categories: Array<{
     category: string;
