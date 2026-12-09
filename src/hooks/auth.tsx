@@ -265,8 +265,24 @@ const AuthProvider = ({ children }: IAuthProviderProps) => {
       setIsLoadingAuthenticated(true);
 
       fetchAuthenticatedUser()
-        .then(() => {
+        .then((isSubscriptionBlocked) => {
           setIsLoadingAuthenticated(false);
+
+          // Bug real corrigido em 09/12/2026 — o redirect pra
+          // /assinatura-pendente só acontecia dentro de signIn() (login
+          // de verdade). Retomar uma sessão já aberta (F5, ou reabrir o
+          // navegador com o cookie ainda válido) caía só aqui, no efeito
+          // de montagem — e esse efeito nunca tratava
+          // `isSubscriptionBlocked` (fetchAuthenticatedUser engole o 402
+          // e devolve `true` sem lançar, de propósito, ver comentário
+          // acima). Resultado: toda rota autenticada (`/users/me`,
+          // `/customers`, `/service-orders`...) dava 402 silenciosamente,
+          // `user` nunca era preenchido, e a pessoa ficava presa numa
+          // tela com o rodapé/menu quebrados (sem saber que era a
+          // assinatura vencida) em vez de cair na tela que resolve isso.
+          if (isSubscriptionBlocked) {
+            Router.push('/assinatura-pendente');
+          }
         })
         .catch(() => {
           signOut();
