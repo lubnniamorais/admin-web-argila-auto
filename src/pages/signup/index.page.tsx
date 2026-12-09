@@ -48,13 +48,6 @@ const optionalEmail = zod
   .union([zod.literal(''), zod.string().trim().email('E-mail inválido')])
   .optional();
 
-const optionalUf = zod
-  .union([
-    zod.literal(''),
-    zod.string().trim().length(2, 'UF deve ter 2 letras'),
-  ])
-  .optional();
-
 const signUpFormSchema = zod.object({
   // Passo 1 — Sobre a oficina
   workshopName: zod.string().trim().min(1, 'Informe o nome da oficina'),
@@ -65,17 +58,18 @@ const signUpFormSchema = zod.object({
       message: 'CNPJ inválido',
     })
     .optional(),
-  workshopPhone: zod.string().trim().optional(),
+  // Telefone e endereço (exceto complemento) obrigatórios desde
+  // 2026-12-09 (decisão confirmada com o usuário, ver CLAUDE.md) — a API
+  // já exige isso no corpo de POST /workshops/signup.
+  workshopPhone: zod.string().trim().min(1, 'Informe o telefone'),
   workshopEmail: optionalEmail,
-  // Passo 1 — Endereço (opcional, ver CLAUDE.md da API: campos novos em
-  // Workshop, todos opcionais)
-  addressStreet: zod.string().trim().optional(),
-  addressNumber: zod.string().trim().optional(),
+  addressStreet: zod.string().trim().min(1, 'Informe a rua'),
+  addressNumber: zod.string().trim().min(1, 'Informe o número'),
   addressComplement: zod.string().trim().optional(),
-  addressNeighborhood: zod.string().trim().optional(),
-  addressCity: zod.string().trim().optional(),
-  addressState: optionalUf,
-  addressZipCode: zod.string().trim().optional(),
+  addressNeighborhood: zod.string().trim().min(1, 'Informe o bairro'),
+  addressCity: zod.string().trim().min(1, 'Informe a cidade'),
+  addressState: zod.string().trim().length(2, 'Informe a UF'),
+  addressZipCode: zod.string().trim().min(1, 'Informe o CEP'),
   // Passo 1 — Dados de acesso do dono (vira o User ADMIN)
   ownerName: zod.string().trim().min(1, 'Informe seu nome'),
   ownerEmail: zod
@@ -359,7 +353,7 @@ export default function SignUpPage() {
                 <InputMaskFormControl
                   control={control}
                   name='workshopPhone'
-                  label='Telefone (opcional)'
+                  label='Telefone'
                   mask='(00) 00000-0000'
                   placeholder='(11) 99999-9999'
                 />
@@ -374,7 +368,7 @@ export default function SignUpPage() {
             />
 
             <p className='mt-6 mb-1 text-[11.5px] font-bold uppercase tracking-[0.04em] text-text-muted'>
-              Endereço (opcional)
+              Endereço
             </p>
             {/* CEP + busca via ViaCEP — mesmo padrão de admin-web-amip:
                 preenche rua/bairro/cidade/UF sozinho, que por isso ficam
@@ -431,7 +425,7 @@ export default function SignUpPage() {
             <InputFormControl
               control={control}
               name='addressComplement'
-              label='Complemento'
+              label='Complemento (opcional)'
               placeholder='Sala, bloco, etc.'
             />
             <div className='flex gap-3'>
