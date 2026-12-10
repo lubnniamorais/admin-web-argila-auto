@@ -1,4 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
+import axios from 'axios';
 import Head from 'next/head';
 import Link from 'next/link';
 import { useForm } from 'react-hook-form';
@@ -41,11 +42,26 @@ export default function LoginPage() {
   // `signIn` (ver hooks/auth.tsx) já trata o 402 internamente e navega
   // pra `/assinatura-pendente` sozinho — o catch abaixo só sobra pra
   // erro de credencial de verdade (401) ou falha de rede.
+  //
+  // Bug real corrigido em 09/12/2026: o catch mostrava "E-mail ou senha
+  // inválidos" pra QUALQUER erro, inclusive quando a API nunca chegou a
+  // responder (sem conexão, servidor fora do ar, `NEXT_PUBLIC_API_URL`
+  // apontando pra um endereço inalcançável a partir daquele dispositivo —
+  // achado testando login do celular na mesma rede local, via um IP que
+  // só o computador conseguia resolver). Isso escondia o motivo real do
+  // problema, fazendo a pessoa duvidar da própria senha à toa. Agora
+  // distingue: sem `error.response` (a requisição nunca completou) é erro
+  // de conexão; com `error.response` é credencial errada de verdade.
   async function handleSignIn({ email, password }: ILoginFormData) {
     try {
       await signIn({ email, password });
-    } catch {
-      toast.error('E-mail ou senha inválidos. Tente novamente.', {
+    } catch (error) {
+      const message =
+        axios.isAxiosError(error) && !error.response
+          ? 'Não foi possível conectar ao servidor. Verifique sua conexão com a internet e tente de novo.'
+          : 'E-mail ou senha inválidos. Tente novamente.';
+
+      toast.error(message, {
         position: 'bottom-center',
         autoClose: 5000,
       });
