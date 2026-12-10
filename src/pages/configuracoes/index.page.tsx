@@ -2,13 +2,20 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { format } from '@formkit/tempo';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import axios from 'axios';
-import { FloppyDisk, MagnifyingGlass, Sparkle } from 'phosphor-react';
-import { useCallback, useEffect, useState } from 'react';
+import {
+  FloppyDisk,
+  Image as ImageIcon,
+  MagnifyingGlass,
+  Sparkle,
+  Trash,
+} from 'phosphor-react';
+import { ChangeEvent, useCallback, useEffect, useState } from 'react';
 import { SubmitHandler, useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
 import { z as zod } from 'zod';
 
 import { AppShell } from '@/components/AppShell';
+import { AlertDialog } from '@/components/Form/AlertDialog';
 import { Button } from '@/components/Form/Button';
 import { InputFormControl } from '@/components/Form/InputFormControl';
 import { InputMaskFormControl } from '@/components/Form/InputMaskFormControl';
@@ -26,6 +33,13 @@ interface IAddressViaCep {
   localidade: string;
   erro?: boolean;
 }
+
+// ============ UPLOAD DA LOGO ============
+// Mesma validação client-side já usada pro upload de fotos de checklist
+// (ver ordens-de-servico/index.page.tsx) — tipo/tamanho aceitos pela API
+// (ver config/upload.ts), checados antes de alcançar o 400 dela.
+const ALLOWED_LOGO_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_LOGO_SIZE_BYTES = 5 * 1024 * 1024;
 
 // ============ SCHEMA: DADOS DA OFICINA ============
 const optionalEmail = zod
@@ -58,7 +72,6 @@ const workshopFormSchema = zod.object({
   addressCity: zod.string().trim().min(1, 'Informe a cidade'),
   addressState: zod.string().trim().length(2, 'Informe a UF'),
   addressZipCode: zod.string().trim().min(1, 'Informe o CEP'),
-  logoUrl: zod.string().trim().optional(),
 });
 
 type IWorkshopFormData = zod.infer<typeof workshopFormSchema>;
@@ -97,7 +110,6 @@ export default function ConfiguracoesPage() {
         addressCity: '',
         addressState: '',
         addressZipCode: '',
-        logoUrl: '',
       },
     });
 
@@ -125,7 +137,6 @@ export default function ConfiguracoesPage() {
       addressCity: workshop.address.city ?? '',
       addressState: workshop.address.state ?? '',
       addressZipCode: workshop.address.zip_code ?? '',
-      logoUrl: workshop.logo_url ?? '',
     });
   }, [workshop, reset]);
 
@@ -144,7 +155,6 @@ export default function ConfiguracoesPage() {
         addressCity,
         addressState,
         addressZipCode,
-        logoUrl,
       }: IWorkshopFormData) => {
         if (!workshop) {
           return;
@@ -172,7 +182,6 @@ export default function ConfiguracoesPage() {
           addressCity: addressCity || null,
           addressState: addressState || null,
           addressZipCode: addressZipCode || null,
-          logoUrl: logoUrl || null,
         });
       },
       onSuccess: () => {
@@ -221,6 +230,126 @@ export default function ConfiguracoesPage() {
     },
     [updateWorkshopMutate]
   );
+
+  // ============ UPLOAD/REMOÇÃO DA LOGO ============
+  // Endpoint dedicado (POST/DELETE /workshops/:id/logo) em vez de mandar a
+  // logo dentro do PUT /workshops de cima — decisão confirmada com o
+  // usuário: assim não precisa reenviar telefone/endereço só pra trocar a
+  // logo, e nunca corre risco de apagar a logo sem querer num PUT que nem
+  // pretendia falar dela. Mesmo padrão de upload de arquivo já usado pras
+  // fotos de checklist (ver ordens-de-servico/index.page.tsx): arquivo como
+  // `useState<File|null>` fora do RHF, reset trocando a `key` do input.
+  const [selectedLogoFile, setSelectedLogoFile] = useState<File | null>(null);
+  const [logoFileInputKey, setLogoFileInputKey] = useState(0);
+
+  function handleSelectLogoFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+
+    if (file && !ALLOWED_LOGO_MIME_TYPES.includes(file.type)) {
+      toast.error(
+        'Tipo de arquivo não aceito. Envie uma imagem JPEG, PNG ou WEBP.',
+        { position: 'bottom-center', autoClose: 5000 }
+      );
+      setSelectedLogoFile(null);
+      setLogoFileInputKey((key) => key + 1);
+      return;
+    }
+
+    if (file && file.size > MAX_LOGO_SIZE_BYTES) {
+      toast.error('Arquivo maior que 5MB.', {
+        position: 'bottom-center',
+        autoClose: 5000,
+      });
+      setSelectedLogoFile(null);
+      setLogoFileInputKey((key) => key + 1);
+      return;
+    }
+
+    setSelectedLogoFile(file);
+  }
+
+  const { mutateAsync: uploadLogoMutate, isPending: isUploadingLogo } =
+    useMutation({
+      mutationFn: async () => {
+        if (!workshop || !selectedLogoFile) {
+          return;
+        }
+
+        const payload = new FormData();
+        payload.append('logo', selectedLogoFile);
+
+        await api.post(`/workshops/${workshop.id}/logo`, payload, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+      },
+      onSuccess: () => {
+        toast.success('Logo atualizada.', {
+          position: 'bottom-center',
+          autoClose: 4000,
+        });
+        queryClient.invalidateQueries({ queryKey: ['workshop', 'me'] });
+      },
+      onError: (error) => {
+        // Os dois 400 alcançáveis por aqui (tipo/tamanho inválido) já são
+        // bloqueados na validação do próprio input — este fallback é só
+        // pra algo inesperado passar por eles mesmo assim (ex.: arquivo
+        // corrompido). Mensagem própria em vez da mensagem crua da API.
+        const message =
+          axios.isAxiosError(error) && error.response?.status === 400
+            ? 'Não foi possível enviar a logo — confira o tipo (JPEG/PNG/WEBP) e o tamanho (até 5MB).'
+            : 'Não foi possível enviar a logo.';
+
+        toast.error(message, { position: 'bottom-center', autoClose: 5000 });
+      },
+    });
+
+  const handleUploadLogo = useCallback(async () => {
+    if (!selectedLogoFile) {
+      toast.error('Selecione uma imagem.', {
+        position: 'bottom-center',
+        autoClose: 4000,
+      });
+      return;
+    }
+
+    try {
+      await uploadLogoMutate();
+      setSelectedLogoFile(null);
+      setLogoFileInputKey((key) => key + 1);
+    } catch {
+      // erro já tratado no onError da mutation acima.
+    }
+  }, [selectedLogoFile, uploadLogoMutate]);
+
+  // Remover PEDE confirmação — mesma convenção de qualquer ação
+  // destrutiva do projeto (excluir cliente, cancelar OS, apagar foto de
+  // checklist).
+  const [isRemoveLogoConfirmOpen, setIsRemoveLogoConfirmOpen] = useState(false);
+
+  const { mutate: removeLogoMutate, isPending: isRemovingLogo } = useMutation({
+    mutationFn: async () => {
+      if (!workshop) {
+        return;
+      }
+
+      await api.delete(`/workshops/${workshop.id}/logo`);
+    },
+    onSuccess: () => {
+      toast.success('Logo removida.', {
+        position: 'bottom-center',
+        autoClose: 4000,
+      });
+      queryClient.invalidateQueries({ queryKey: ['workshop', 'me'] });
+      setIsRemoveLogoConfirmOpen(false);
+    },
+    onError: () => {
+      toast.error('Não foi possível remover a logo.', {
+        position: 'bottom-center',
+        autoClose: 5000,
+      });
+    },
+  });
+  // ============ FIM UPLOAD/REMOÇÃO DA LOGO ============
 
   // Busca endereço via ViaCEP — mesmo código do Signup (ver comentário lá).
   const handleSearchAddressByZipCode = useCallback(async () => {
@@ -441,12 +570,68 @@ export default function ConfiguracoesPage() {
                 </div>
               </div>
 
-              <InputFormControl
-                control={control}
-                name='logoUrl'
-                label='URL da logo (opcional)'
-                placeholder='https://...'
-              />
+              {/* Upload de verdade (multipart) em vez do antigo campo de
+              texto "URL da logo" — endpoint próprio (POST/DELETE
+              /workshops/:id/logo, fora deste form), ver mutations
+              uploadLogoMutate/removeLogoMutate acima. Preview em
+              miniatura quando a oficina já tem logo salva — decisão
+              confirmada com o usuário. */}
+              <div className='mt-4'>
+                <p className='mb-1.5 text-[11.5px] font-bold uppercase tracking-[0.04em] text-text-muted'>
+                  Logo da oficina
+                </p>
+
+                {workshop?.logo_url && (
+                  <div className='mb-3 flex items-center gap-3'>
+                    {/* <img> simples, não next/image — mesma pegadinha de
+                    hydration mismatch já documentada no CLAUDE.md. */}
+                    <img
+                      src={`${process.env.NEXT_PUBLIC_API_URL}${workshop.logo_url}`}
+                      alt='Logo atual da oficina'
+                      className='h-16 w-16 rounded-[9px] border border-border object-contain bg-surface-2 p-1.5'
+                    />
+                    <Button
+                      type='button'
+                      onClick={() => setIsRemoveLogoConfirmOpen(true)}
+                      className='w-auto! bg-crit px-3 py-2 text-[12.5px] hover:opacity-90'
+                    >
+                      <span className='inline-flex items-center gap-1.5'>
+                        <Trash size={15} />
+                        Remover logo
+                      </span>
+                    </Button>
+                  </div>
+                )}
+
+                <div className='flex flex-wrap items-center gap-3'>
+                  <input
+                    id='workshop-logo-file'
+                    key={logoFileInputKey}
+                    type='file'
+                    accept='image/jpeg,image/png,image/webp'
+                    onChange={handleSelectLogoFile}
+                    className='block text-[12.5px] text-text-muted file:mr-3 file:rounded-lg file:border-0 file:bg-clay file:px-3 file:py-1.5 file:text-[12.5px] file:font-bold file:text-white'
+                  />
+                  <Button
+                    type='button'
+                    onClick={handleUploadLogo}
+                    disabled={isUploadingLogo || !selectedLogoFile}
+                    className='w-auto! px-4 py-2 text-[12.5px]'
+                  >
+                    <span className='inline-flex items-center gap-1.5'>
+                      <ImageIcon size={15} />
+                      {isUploadingLogo
+                        ? 'Enviando...'
+                        : workshop?.logo_url
+                          ? 'Trocar logo'
+                          : 'Enviar logo'}
+                    </span>
+                  </Button>
+                </div>
+                <p className='mt-1.5 text-[11.5px] text-text-muted'>
+                  JPEG, PNG ou WEBP, até 5MB.
+                </p>
+              </div>
 
               <p className='mt-6 mb-1 text-[11.5px] font-bold uppercase tracking-[0.04em] text-text-muted'>
                 Endereço
@@ -676,6 +861,19 @@ export default function ConfiguracoesPage() {
           </p>
         </div>
       )}
+
+      <AlertDialog
+        open={isRemoveLogoConfirmOpen}
+        onOpenChange={setIsRemoveLogoConfirmOpen}
+        title='Remover a logo da oficina?'
+        description='A logo atual será apagada. Você pode enviar outra depois, a qualquer momento.'
+        confirmLabel='Remover logo'
+        confirmLoadingLabel='Removendo...'
+        cancelLabel='Voltar'
+        tone='destructive'
+        isLoading={isRemovingLogo}
+        onConfirm={() => removeLogoMutate()}
+      />
     </AppShell>
   );
 }
