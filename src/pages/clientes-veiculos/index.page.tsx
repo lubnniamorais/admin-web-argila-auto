@@ -32,14 +32,6 @@ interface IAddressViaCep {
   erro?: boolean;
 }
 
-// Mesma validação de UF do form da oficina em Configurações.
-const optionalUf = zod
-  .union([
-    zod.literal(''),
-    zod.string().trim().length(2, 'UF deve ter 2 letras'),
-  ])
-  .optional();
-
 // ============ SCHEMA: CADASTRO COMBINADO (cliente + 1º veículo) ============
 // Decisão confirmada com o usuário: o 1º cadastro do cliente já inclui o
 // 1º veículo dele num formulário só (como o Signup faz com oficina+
@@ -122,16 +114,17 @@ const createCustomerWithVehicleFormSchema = zod
     customerPhone: zod.string().trim().min(1, 'Informe o telefone'),
     customerEmail: optionalEmail,
     // Endereço estruturado (mesmo padrão do form da oficina em
-    // Configurações) — preenchido via busca por CEP (ViaCEP), todos
-    // opcionais (ver api-argila-auto, commit "feat: turn Customer.address
-    // into a structured address").
-    customerAddressStreet: zod.string().trim().optional(),
-    customerAddressNumber: zod.string().trim().optional(),
+    // Configurações) — preenchido via busca por CEP (ViaCEP). Exceto
+    // complemento, obrigatório desde 2026-12-09 (decisão confirmada com
+    // o usuário, mesma regra já aplicada pra Workshop) — a API já exige
+    // isso em POST /customers.
+    customerAddressStreet: zod.string().trim().min(1, 'Informe a rua'),
+    customerAddressNumber: zod.string().trim().min(1, 'Informe o número'),
     customerAddressComplement: zod.string().trim().optional(),
-    customerAddressNeighborhood: zod.string().trim().optional(),
-    customerAddressCity: zod.string().trim().optional(),
-    customerAddressState: optionalUf,
-    customerAddressZipCode: zod.string().trim().optional(),
+    customerAddressNeighborhood: zod.string().trim().min(1, 'Informe o bairro'),
+    customerAddressCity: zod.string().trim().min(1, 'Informe a cidade'),
+    customerAddressState: zod.string().trim().length(2, 'Informe a UF'),
+    customerAddressZipCode: zod.string().trim().min(1, 'Informe o CEP'),
 
     // Veículo (1º do cliente)
     vehiclePlate: zod.string().trim().min(1, 'Informe a placa'),
@@ -175,13 +168,15 @@ const editCustomerFormSchema = zod.object({
   name: zod.string().trim().min(1, 'Informe o nome do cliente'),
   phone: zod.string().trim().min(1, 'Informe o telefone'),
   email: optionalEmail,
-  addressStreet: zod.string().trim().optional(),
-  addressNumber: zod.string().trim().optional(),
+  // Endereço (exceto complemento) obrigatório desde 2026-12-09 — mesma
+  // regra do cadastro combinado acima.
+  addressStreet: zod.string().trim().min(1, 'Informe a rua'),
+  addressNumber: zod.string().trim().min(1, 'Informe o número'),
   addressComplement: zod.string().trim().optional(),
-  addressNeighborhood: zod.string().trim().optional(),
-  addressCity: zod.string().trim().optional(),
-  addressState: optionalUf,
-  addressZipCode: zod.string().trim().optional(),
+  addressNeighborhood: zod.string().trim().min(1, 'Informe o bairro'),
+  addressCity: zod.string().trim().min(1, 'Informe a cidade'),
+  addressState: zod.string().trim().length(2, 'Informe a UF'),
+  addressZipCode: zod.string().trim().min(1, 'Informe o CEP'),
 });
 
 type IEditCustomerFormData = zod.infer<typeof editCustomerFormSchema>;
@@ -1311,7 +1306,7 @@ export default function ClientesVeiculosPage() {
           </div>
 
           <p className='mt-6 mb-1 text-[11.5px] font-bold uppercase tracking-[0.04em] text-text-muted'>
-            Endereço (opcional)
+            Endereço
           </p>
           <div className='flex items-end gap-3'>
             <div className='flex-1'>
@@ -1358,7 +1353,7 @@ export default function ClientesVeiculosPage() {
           <InputFormControl
             control={createControl}
             name='customerAddressComplement'
-            label='Complemento'
+            label='Complemento (opcional)'
             placeholder='Sala, bloco, etc.'
           />
           <div className='flex gap-3'>
@@ -1530,7 +1525,7 @@ export default function ClientesVeiculosPage() {
           />
 
           <p className='mt-6 mb-1 text-[11.5px] font-bold uppercase tracking-[0.04em] text-text-muted'>
-            Endereço (opcional)
+            Endereço
           </p>
           <div className='flex items-end gap-3'>
             <div className='flex-1'>
@@ -1577,7 +1572,7 @@ export default function ClientesVeiculosPage() {
           <InputFormControl
             control={editControl}
             name='addressComplement'
-            label='Complemento'
+            label='Complemento (opcional)'
             placeholder='Sala, bloco, etc.'
           />
           <div className='flex gap-3'>
